@@ -10,7 +10,7 @@ const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'assets', 'sprites_v11', 'master_v11_
 const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 
 const pluginJson = JSON.parse(fs.readFileSync(PLUGIN_JSON_PATH, 'utf8'));
-assert.strictEqual(pluginJson.version, '12.3.2', 'plugin.json synced to 12.3.2');
+assert.strictEqual(pluginJson.version, '12.4.0', 'plugin.json synced to 12.4.0');
 assert.ok(!pluginJson.description.includes('空杯塔'), 'plugin.json no longer mentions removed empty mug stack');
 
 const rawCode = fs.readFileSync(WIDGET_PATH, 'utf8').replace('__SCC_CODE_HASH__', 'test-v12-hash');
@@ -147,8 +147,12 @@ class MockAudioContext {
   close() {}
 }
 
+const docListeners = {};
 const doc = {
   hidden: false, activeElement: null, documentElement: null, head: null, body: null,
+  addEventListener(ev, fn) { (docListeners[ev] ||= []).push(fn); },
+  removeEventListener(ev, fn) { if (docListeners[ev]) docListeners[ev] = docListeners[ev].filter((f) => f !== fn); },
+  dispatchEvent(evObj) { for (const fn of [...(docListeners[evObj.type] || [])]) fn(evObj); },
   createElement(tag) {
     if (tag.toLowerCase() === 'canvas') {
       const c = new MockCanvas();
@@ -174,9 +178,15 @@ inputBox.appendChild(composerCard);
 convView.appendChild(inputBox);
 doc.body.appendChild(convView);
 
-// Controllable mock clock hour for testing 19:00 day/night transition!
+// Controllable mock clock hour & wall-clock offset for testing 19:00 day/night, quota reset & focus timer!
 let mockHour = 14; // Start in daytime (14:00)
+let mockWallMs = 1798100000000;
 class MockDate extends Date {
+  constructor(...args) {
+    if (args.length === 0) super(mockWallMs);
+    else super(...args);
+  }
+  static now() { return mockWallMs; }
   getHours() { return mockHour; }
 }
 
@@ -220,8 +230,8 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 vm.runInNewContext(rawCode, sandbox);
 const api = sandbox.__stationCafeCat;
-assert.ok(api && api.isAlive(), 'v12.3.2 mounted cleanly');
-assert.strictEqual(api.version, '12.3.2', 'version is 12.3.2');
+assert.ok(api && api.isAlive(), 'v12.4.0 mounted cleanly');
+assert.strictEqual(api.version, '12.4.0', 'version is 12.4.0');
 assert.strictEqual(api.getState().pointerMode, 'pointer', 'Uses PointerEvent only when available (no duplicate mouse listeners)');
 assert.strictEqual((winBubble.mousemove || []).length, 0, 'Zero duplicate mousemove listeners when PointerEvent exists');
 assert.strictEqual((winBubble.pointermove || []).length, 1, 'Exactly one pointermove listener');
@@ -246,6 +256,7 @@ function stepMs(totalMs, frameMs = 16) {
   const steps = Math.max(1, Math.round(totalMs / frameMs));
   for (let i = 0; i < steps; i++) {
     nowMs += frameMs;
+    mockWallMs += frameMs;
     for (const [id, t] of [...timeouts.entries()]) { if (nowMs >= t.at) { timeouts.delete(id); t.fn(); } }
     for (const [, it] of [...intervals.entries()]) { if (Math.floor(nowMs / it.ms) !== Math.floor((nowMs - frameMs) / it.ms)) it.fn(); }
     const q = [...rafQueue.entries()]; rafQueue.clear();
@@ -605,24 +616,249 @@ for (let i = 0; i < 160; i++) {
   }
   if (!api.getState().lanternOff && api.getState().act === 'sit') break;
 }
-assert.ok(sawBat, 'Lantern patting still works cleanly in v12.0');
+assert.ok(sawBat, 'Lantern patting still works cleanly in v12.4');
 assert.strictEqual(api.getState().lanternOff, false, 'Cat patted lantern back ON');
 assert.strictEqual(batRots, 0, 'Zero unwanted whole-body rotation during prop_bat');
 
+// ---- TEST 9: Quota + Model/Effort Telemetry (Graceful default, native model selector, Prism groups, group-switch guard) ----
+assert.strictEqual(api.getState().jarTierSpritesReady, true, 'Original-texture 5-tier jar sprites bundled cleanly');
+assert.strictEqual(api.getState().jarSpriteKey, 'jar_closed', 'Tier 4 uses untouched original jar_closed sprite');
+assert.strictEqual(api.getState().fiveHourDetected, false, 'Graceful default when 5h quota absent');
+assert.strictEqual(api.getState().fiveHourTier, 3, 'Defaults to full bright lantern tier=3');
+assert.strictEqual(api.getState().weeklyDetected, false, 'Graceful default when weekly quota absent');
+assert.strictEqual(api.getState().weeklyTier, 4, 'Defaults to full jar tier=4');
+
+const modelTrigger = new MockElement('button', { 'data-testid': 'model-selector-trigger', textContent: '10Ne Gemini Neon 高' }, { left: 120, top: 740, width: 140, height: 24 });
+inputBox.appendChild(modelTrigger);
+let mockFiveRem = 0.85;
+let mockFiveReset = mockWallMs + 3600000 * 3;
+let mockWeekRem = 0.62;
+let mockWeekReset = mockWallMs + 86400000 * 4;
+let mockClaudeFiveRem = 1.0;
+let mockClaudeWeekRem = 1.0;
+
+sandbox.window.__agPrismTelemetry = {
+  getSnapshotForBar: () => ({
+    speed: { latestTps: 66.0, context: { usedFraction: 0.35, maxTokens: 200000 } },
+    groups: [
+      {
+        id: 'gemini-main',
+        label: 'Gemini',
+        windows: {
+          '5h': { remainingFraction: mockFiveRem, resetAt: mockFiveReset },
+          weekly: { remainingFraction: mockWeekRem, resetAt: mockWeekReset },
+        },
+      },
+      {
+        id: 'claude-main',
+        label: 'Claude',
+        windows: {
+          '5h': { remainingFraction: mockClaudeFiveRem, resetAt: mockWallMs + 3600000 * 5 },
+          weekly: { remainingFraction: mockClaudeWeekRem, resetAt: mockWallMs + 86400000 * 6 },
+        },
+      },
+    ],
+  }),
+};
+
+stepMs(600, 25);
+let stQ = api.getState();
+assert.strictEqual(stQ.modelDetected, true, 'Detects model from native model-selector-trigger');
+assert.strictEqual(stQ.modelBrand, 'neon', 'Parses Gemini Neon specifically');
+assert.strictEqual(stQ.effortTier, 'high', 'Parses Chinese 高 effort tier as high');
+assert.strictEqual(stQ.quotaGroup, 'gemini-main', 'Selects matching Gemini quota group');
+assert.strictEqual(stQ.fiveHourPct, 85, 'Reads 5h quota 85%');
+assert.strictEqual(stQ.fiveHourTier, 3, '85% -> lantern tier 3');
+assert.strictEqual(stQ.weeklyPct, 62, 'Reads weekly quota 62%');
+assert.strictEqual(stQ.weeklyTier, 3, '62% -> jar tier 3 (~70%)');
+assert.strictEqual(stQ.jarSpriteKey, 'jar_closed_3', 'Tier 3 renders original-texture jar_closed_3');
+
+// Verify all Antigravity actual model variants (Carbon / Helium / Hydrogen / Orchestrator / Claude Opus 5.5)
+for (const [lbl, expBrand, expEff] of [
+  ['Gemini Carbon 中', 'carbon', 'medium'],
+  ['Gemini Helium 中', 'helium', 'medium'],
+  ['Gemini Hydrogen 中', 'hydrogen', 'medium'],
+  ['Orchestrator Gemini Neon 高', 'orchestrator', 'high'],
+]) {
+  modelTrigger.textContent = lbl;
+  stepMs(800, 25);
+  assert.strictEqual(api.getState().modelBrand, expBrand, `Parses ${lbl} -> ${expBrand}`);
+  assert.strictEqual(api.getState().effortTier, expEff, `Parses ${lbl} effort -> ${expEff}`);
+}
+
+// Switching model from Gemini (62% weekly) to Claude Opus 5.5 (100% weekly) MUST silently sync and NOT fire reset celebration!
+modelTrigger.textContent = 'Claude Opus 5.5 中';
+stepMs(900, 25);
+stQ = api.getState();
+assert.strictEqual(stQ.modelBrand, 'claude', 'Debounced switch to Claude Opus');
+assert.strictEqual(stQ.effortTier, 'medium', 'Parses Claude Opus 5.5 中 -> medium');
+assert.strictEqual(stQ.quotaGroup, 'claude-main', 'Switched to Claude quota group');
+assert.strictEqual(stQ.weeklyTier, 4, 'Silently aligned to Claude 100% jar tier');
+assert.strictEqual(stQ.jarRefillActive, false, 'Model-group switch NEVER falsely fires jar refill celebration!');
+assert.strictEqual(stQ.lanternResetFlashActive, false, 'Model-group switch NEVER falsely fires lantern reset flash!');
+
+// Switch back to Gemini for jar & lantern tier tests
+modelTrigger.textContent = 'Gemini Neon 高';
+stepMs(900, 25);
+assert.strictEqual(api.getState().quotaGroup, 'gemini-main', 'Back on Gemini quota group');
+
+// ---- TEST 10: Treat Jar 5-Tier + Empty Jar (<5%) Sad Egg + Right-Click Emergency Fish + Weekly Reset Celebration ----
+mockWeekRem = 0.03; // 3% -> empty jar tier 0!
+stepMs(1600, 25); // past 1.2s tier debounce
+stQ = api.getState();
+assert.strictEqual(stQ.weeklyTier, 0, '3% weekly quota maps to empty jar tier 0');
+assert.strictEqual(stQ.weeklyJarEmpty, true, 'weeklyJarEmpty=true below 5%');
+
+// Left-click / drag on empty jar -> does NOT start fish drag, instead triggers cat empty_jar_sad!
+const jarHit = doc.querySelector('.scc-jar-hitbox');
+const jarScreenX = 100 + (stQ.jarX + 13) * 1.5;
+dispatchBrowserEvent(makeEvent('pointerdown', { button: 0, clientX: jarScreenX, clientY: 645, target: jarHit }));
+assert.strictEqual(api.getState().draggingFish, false, 'Empty jar blocks fish drag cleanly');
+assert.strictEqual(api.getState().propTaskKind, 'empty_jar_sad', 'Empty jar click triggers empty_jar_sad cat interaction');
+let sawJarSad = false;
+let sawSadSprite = false;
+for (let i = 0; i < 240; i++) {
+  resetDrawStats();
+  stepMs(40, 20);
+  if (api.getState().act === 'prop_jar_sad') {
+    sawJarSad = true;
+    if ((drawStats.sprites.get('jar_sad_0') || 0) > 0 || (drawStats.sprites.get('jar_sad_1') || 0) > 0) sawSadSprite = true;
+  }
+  if (api.getState().propTaskKind === null && sawJarSad) break;
+}
+assert.ok(sawJarSad, 'Cat walked to empty jar and played sad pleading pose!');
+assert.ok(sawSadSprite, 'Dedicated sad-expression jar_sad_0/1 sprites rendered during empty-jar reaction!');
+assert.strictEqual(api.getState().act, 'sit', 'Cat returned to idle sit after empty-jar sad reaction');
+
+// Right-click on empty jar -> vigorous shake + force-drops 1 emergency fish treat that feeds the cat!
+const rcJar = makeEvent('contextmenu', { button: 2, clientX: jarScreenX, clientY: 645, target: jarHit });
+dispatchBrowserEvent(rcJar);
+assert.strictEqual(rcJar.defaultPrevented, true, 'Right-click on jar suppresses host context menu');
+assert.ok(api.getState().act.startsWith('feed_'), `Right-click on empty jar drops emergency fish (act=${api.getState().act})`);
+for (let i = 0; i < 240; i++) {
+  stepMs(50, 25);
+  if (!api.getState().act.startsWith('feed_')) break;
+}
+assert.ok(!api.getState().act.startsWith('feed_'), 'Cat finished eating emergency fish treat');
+
+// Weekly reset countdown hits zero & recovers to 100% -> progressive jar refill + cat runs to pat jar happily!
+mockWallMs = mockWeekReset + 1000;
+mockFiveReset = mockWallMs + 3600000 * 3;
+mockWeekRem = 1.0;
+mockWeekReset = mockWallMs + 86400000 * 7;
+stepMs(450, 25);
+assert.strictEqual(api.getState().weeklyTier, 4, 'Weekly reset immediately jumps jar tier to 4');
+assert.strictEqual(api.getState().jarRefillActive, true, 'Progressive jar refill animation started');
+let sawWeeklyPat = false;
+for (let i = 0; i < 220; i++) {
+  stepMs(40, 20);
+  if (api.getState().propTaskKind === 'weekly_reset_celebrate' && api.getState().act === 'prop_bat') sawWeeklyPat = true;
+  if (api.getState().propTaskKind === null && sawWeeklyPat) break;
+}
+assert.ok(sawWeeklyPat, 'Cat ran over and patted jar on weekly quota reset!');
+
+// ---- TEST 11: Oil Lantern 4-Tier 5h Quota + <10% Ember Smoke + Soft-Bound Relight + 5h Reset Celebration ----
+mockFiveReset = mockWallMs + 3600000 * 2;
+mockFiveRem = 0.06; // 6% -> tier 0 ember + thin grey smoke!
+stepMs(1700, 25);
+assert.strictEqual(api.getState().fiveHourTier, 0, '6% 5h quota maps to ember tier 0');
+assert.ok(api.getState().lanternSmokeCount > 0, `Thin grey smoke spawns at <10% 5h quota (count=${api.getState().lanternSmokeCount})`);
+
+// Soft binding: user can STILL extinguish lantern at <10%, and cat STILL pats it back to glowing ember!
+dispatchBrowserEvent(makeEvent('click', { button: 0, clientX: lanScreenX, clientY: 640, target: lanHit }));
+assert.strictEqual(api.getState().lanternOff, true, 'Lantern still extinguishable below 10% (soft bound)');
+for (let i = 0; i < 180; i++) {
+  stepMs(50, 25);
+  if (!api.getState().lanternOff && api.getState().propTaskKind === null) break;
+}
+assert.strictEqual(api.getState().lanternOff, false, 'Cat patted lantern back ON with ember sparks even below 10%');
+assert.strictEqual(api.getState().fiveHourTier, 0, 'Remains at 5h tier 0 ember after relight');
+
+// 5h countdown hits zero & recovers to 100% -> poof bright warm light + cat stretch/happy celebration!
+mockWallMs = mockFiveReset + 1000;
+mockFiveRem = 1.0;
+mockFiveReset = mockWallMs + 3600000 * 5;
+stepMs(450, 25);
+assert.strictEqual(api.getState().fiveHourTier, 3, '5h reset restores bright lantern tier 3');
+assert.strictEqual(api.getState().lanternResetFlashActive, true, 'Lantern poof bright flash active');
+let sawFiveHourStretch = false;
+for (let i = 0; i < 120; i++) {
+  stepMs(40, 20);
+  if (api.getState().act === 'stretch') sawFiveHourStretch = true;
+}
+assert.ok(sawFiveHourStretch, 'Cat reacted with happy stretch on 5h quota reset!');
+
+// ---- TEST 12: Coffee Cup Focus Timer (45m default, steam stops at cold, silent stretch reminder, refill restarts) ----
+assert.strictEqual(api.getSettings().focusTimerEnabled, true, 'Focus timer defaults to enabled');
+assert.strictEqual(api.getSettings().focusMinutes, 45, 'Focus timer defaults to 45 minutes');
+const cupHit = doc.querySelector('.scc-cup-hitbox');
+const cupScreenX = 100 + (api.getState().cupX + 12) * 1.5;
+dispatchBrowserEvent(makeEvent('click', { button: 0, clientX: cupScreenX, clientY: 668, target: cupHit }));
+assert.strictEqual(api.getState().focusTimerActive, true, 'Clicking coffee cup starts focus timer');
+assert.strictEqual(api.getState().focusTimerEnded, false);
+assert.ok(api.getState().focusTimerRatio > 0.95, 'Fresh refill ratio near 1.0');
+
+// Let any click reaction finish cleanly, then fast-forward wall clock by 46 minutes!
+stepMs(3800, 25);
+mockWallMs += 46 * 60000;
+stepMs(450, 25);
+assert.strictEqual(api.getState().focusTimerEnded, true, 'Focus timer ends cleanly after 45 minutes');
+assert.strictEqual(api.getState().focusTimerRatio, 0, 'Cold coffee ratio is 0');
+let sawBreakStretch = false;
+for (let i = 0; i < 140; i++) {
+  stepMs(40, 20);
+  if (api.getState().act === 'stretch') sawBreakStretch = true;
+}
+assert.ok(sawBreakStretch, 'Cold coffee triggers silent cat stretch break reminder!');
+// Drain existing steam puffs and confirm ZERO new steam puffs spawn while cold!
+stepMs(2600, 25);
+assert.strictEqual(api.getState().steamCount, 0, 'Zero steam puffs when focus timer finished (coffee cold)');
+
+// Click coffee cup again -> starts a new focus round and steam resumes immediately!
+dispatchBrowserEvent(makeEvent('click', { button: 0, clientX: cupScreenX, clientY: 668, target: cupHit }));
+assert.strictEqual(api.getState().focusTimerActive, true, 'Refill starts a fresh focus round');
+assert.strictEqual(api.getState().focusTimerEnded, false, 'Refill clears cold coffee state');
+assert.ok(api.getState().steamCount > 0, 'Steam immediately bursts back on refill');
+
+// ---- TEST 13: Priority (Right-Click Sleep > Player Interactions) & True visibilitychange Pause/Resume ----
+const sleepCatX = 100 + api.getState().catX * 1.5;
+dispatchBrowserEvent(makeEvent('contextmenu', { button: 2, clientX: sleepCatX, clientY: 640 }));
+assert.strictEqual(api.getState().pretendSleep, true, 'Right-click puts cat into pretend sleep');
+// Attempt left-click on jar and single-click lure while asleep -> MUST NOT wake sleeping cat!
+mockWeekRem = 0.02;
+stepMs(1600, 25);
+dispatchBrowserEvent(makeEvent('pointerdown', { button: 0, clientX: jarScreenX, clientY: 645, target: jarHit }));
+assert.strictEqual(api.getState().pretendSleep, true, 'Priority: empty jar click does NOT wake sleeping cat');
+assert.strictEqual(api.getState().propTaskKind, null, 'Priority: sleeping cat ignores lower-priority prop tasks');
+dispatchBrowserEvent(makeEvent('contextmenu', { button: 2, clientX: 100 + api.getState().catX * 1.5, clientY: 640 }));
+assert.strictEqual(api.getState().pretendSleep, false, 'Right-click wakes cat cleanly');
+
+// visibilitychange -> true pause cancels rAF & poll intervals completely!
+doc.hidden = true;
+doc.dispatchEvent(makeEvent('visibilitychange', { target: doc }));
+assert.strictEqual(api.getState().pausedByVisibility, true, 'visibilitychange(hidden) pauses widget');
+assert.strictEqual(rafQueue.size, 0, 'True background pause cancels rAF queue completely (0 pending rAF)');
+assert.strictEqual(intervals.size, 0, 'True background pause clears poll interval completely (0 active intervals)');
+
+// Change quota while hidden -> returning visible immediately syncs latest state & restarts timers!
+mockFiveRem = 0.45;
+doc.hidden = false;
+doc.dispatchEvent(makeEvent('visibilitychange', { target: doc }));
+assert.strictEqual(api.getState().pausedByVisibility, false, 'visibilitychange(visible) resumes widget');
+assert.strictEqual(api.getState().fiveHourPct, 45, 'Immediate foreground sync reads latest 5h quota immediately');
+assert.ok(rafQueue.size > 0, 'rAF restarted on foreground resume');
+assert.ok(intervals.size > 0, 'Poll interval restarted on foreground resume');
+
+delete sandbox.window.__agPrismTelemetry;
+modelTrigger.remove();
+
 api.destroy();
-console.log('ALL v12.3 OBSIDIAN PRISM + ARCHITECTURE + PERF + IMMERSIVE SUITE TESTS PASSED!', {
+console.log('ALL v12.4 QUOTA + MODEL CUP + FOCUS TIMER + VISIBILITY + PERF SUITE TESTS PASSED!', {
   version: pluginJson.version,
   pointerDedup: 'pointer-only, 1 stageRect read/move, 0 when hidden',
   reviewTailScan: '0 layout reads on 80 historical Copy buttons',
   initialMountSignalSync: '78% -> amber silently, then live crossings pat!',
-  collapsibleHelpAndReadme: 'verified',
-  cupClearance: {
-    sniff1PawsGap: (stClear.coffeeSitX - 30) - cupRight,
-    recoilPawsGap: (stClear.coffeeSitX - 24) - cupRight,
-    stretch2PawsGap: (stClear.homeX - 29) - cupRight,
-  },
-  dayNight19hCutoff: { dayFireflies, nightFireflies },
-  bellChimeDefaultOffAndOptIn: 'verified',
-  multiWindowStorageSync: 'verified',
+  quotaAndModel: '5h lantern 4-tier + smoke + soft relight; weekly jar 5-tier + empty sad + right-click emergency fish + refill anim; model tea-tag & effort garnish; 45m focus timer + stretch reminder',
+  visibilityPause: 'true 0-rAF / 0-interval background pause & instant foreground sync',
   torsoLockedZeroRotations: batRots,
 });

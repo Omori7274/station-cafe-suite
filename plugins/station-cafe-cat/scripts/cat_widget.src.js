@@ -1,7 +1,7 @@
 (function mountStationCafeCat(globalObj) {
   'use strict';
 
-  const VERSION = '12.3.2';
+  const VERSION = '12.4.0';
   const CODE_HASH = '__SCC_CODE_HASH__';
   const GLOBAL_KEY = '__stationCafeCat';
   const STAGE_ID = 'station-cafe-cat-stage';
@@ -105,6 +105,8 @@
     amberThreshold: 70,
     redThreshold: 90,
     dayNightMode: 'auto', // 'auto' (19:00-05:59 night) | 'night' | 'day'
+    focusTimerEnabled: true, // Coffee cup focus/break timer (default ON, 45 min)
+    focusMinutes: 45,
     hidden: false,
   };
 
@@ -113,12 +115,16 @@
     const amber = Math.max(40, Math.min(90, Math.round(Number(src.amberThreshold) || DEFAULT_SETTINGS.amberThreshold)));
     const red = Math.max(amber + 5, Math.min(99, Math.round(Number(src.redThreshold) || DEFAULT_SETTINGS.redThreshold)));
     const mode = (src.dayNightMode === 'night' || src.dayNightMode === 'day') ? src.dayNightMode : 'auto';
+    const focusTimerEnabled = src.focusTimerEnabled === undefined ? DEFAULT_SETTINGS.focusTimerEnabled : Boolean(src.focusTimerEnabled);
+    const focusMinutes = Math.max(15, Math.min(90, Math.round(Number(src.focusMinutes) || DEFAULT_SETTINGS.focusMinutes)));
     return {
       focusMode: Boolean(src.focusMode),
       bellSound: Boolean(src.bellSound),
       amberThreshold: amber,
       redThreshold: red,
       dayNightMode: mode,
+      focusTimerEnabled,
+      focusMinutes,
       hidden: Boolean(src.hidden),
     };
   }
@@ -184,6 +190,46 @@
     contextPct: 0,
     contextDetected: false,
     contextSource: null,
+    // v12.4 Quota, Model/Effort & Focus Timer Telemetry
+    fiveHourPct: 100,
+    fiveHourResetAt: 0,
+    fiveHourEtaMs: null,
+    fiveHourDetected: false,
+    fiveHourTier: 3, // 3: >=70%, 2: 30-69%, 1: 10-29%, 0: <10%
+    pendingFiveHourTier: null,
+    pendingFiveHourSince: 0,
+    fiveHourLastSeenAt: 0,
+    weeklyPct: 100,
+    weeklyResetAt: 0,
+    weeklyEtaMs: null,
+    weeklyDetected: false,
+    weeklyTier: 4, // 4: >=75%, 3: 50-74%, 2: 25-49%, 1: 5-24%, 0: <5%
+    pendingWeeklyTier: null,
+    pendingWeeklySince: 0,
+    weeklyLastSeenAt: 0,
+    quotaGroup: '',
+    quotaHistory: { fiveHour: null, weekly: null },
+    lastFiveHourResetCelebrationAt: 0,
+    lastWeeklyResetCelebrationAt: 0,
+    modelName: '',
+    modelBrand: 'default', // 'neon' | 'carbon' | 'helium' | 'hydrogen' | 'orchestrator' | 'claude' | 'gemini' | 'default'
+    effortTier: 'normal', // 'xhigh' | 'high' | 'medium' | 'low' | 'auto' | 'normal'
+    modelDetected: false,
+    pendingModelSig: '',
+    pendingModelSince: 0,
+    jarShakeUntil: 0,
+    jarHardShakeUntil: 0,
+    jarRefillAnim: null, // { startAt, fromLevel, toLevel, durMs }
+    lanternResetFlashUntil: 0,
+    focusTimer: {
+      active: false,
+      startedAt: 0,
+      durationMs: settings.focusMinutes * 60000,
+      ended: false,
+      reminded: false,
+    },
+    pendingEvents: [], // Priority-2 ambient event queue: { kind, queuedAt }
+    pausedByVisibility: false,
     conversationKey: '',
     convSwitchedAt: 0,
     signalInitialized: false,
@@ -311,7 +357,9 @@
 
   const particles = [];
   const steamPuffs = [];
+  const lanternSmokePuffs = [];
   let nextSteamAt = performance.now();
+  let nextLanternSmokeAt = performance.now();
 
   const fireflies = [
     { relX: -64, baseY: 22, ampX: 22, ampY: 9, sx: 0.00058, sy: 0.00086, p: 0.3, x: 0, y: 22, r: 6.5 },
@@ -344,6 +392,67 @@
 
   const SIGNAL_DEBOUNCE_MS = 1500;
   const CONV_SILENT_ALIGN_MS = 1800;
+  const QUOTA_TIER_DEBOUNCE_MS = 1000;
+  const QUOTA_MISSING_GRACE_MS = 3500;
+  const QUOTA_RESET_COOLDOWN_MS = 30000;
+  const MODEL_DEBOUNCE_MS = 320;
+
+  function getWeeklyJarTier(pct) {
+    if (!Number.isFinite(pct)) return 4;
+    if (pct >= 75) return 4;
+    if (pct >= 50) return 3;
+    if (pct >= 25) return 2;
+    if (pct >= 5) return 1;
+    return 0;
+  }
+
+  function getFiveHourLanternTier(pct) {
+    if (!Number.isFinite(pct)) return 3;
+    if (pct >= 70) return 3;
+    if (pct >= 30) return 2;
+    if (pct >= 10) return 1;
+    return 0;
+  }
+
+  function isWeeklyJarEmpty() {
+    return Boolean(state.weeklyDetected && state.weeklyTier === 0);
+  }
+
+  function getFocusTimerRatio(nowWall = Date.now()) {
+    if (!settings.focusTimerEnabled) return null;
+    const ft = state.focusTimer;
+    if (!ft.active && !ft.ended) return null;
+    if (ft.ended) return 0;
+    const dur = Math.max(60000, ft.durationMs || settings.focusMinutes * 60000);
+    const rem = Math.max(0, dur - Math.max(0, nowWall - ft.startedAt));
+    return Math.min(1, rem / dur);
+  }
+
+  function getFocusRemainingMs(nowWall = Date.now()) {
+    if (!settings.focusTimerEnabled || !state.focusTimer.active || state.focusTimer.ended) return 0;
+    const dur = Math.max(60000, state.focusTimer.durationMs || settings.focusMinutes * 60000);
+    return Math.max(0, dur - Math.max(0, nowWall - state.focusTimer.startedAt));
+  }
+
+  function queueAmbientEvent(kind, now = performance.now()) {
+    if (pretendSleep || settings.hidden) return;
+    if (state.pendingEvents.some((ev) => ev.kind === kind)) return;
+    state.pendingEvents.push({ kind, queuedAt: now });
+  }
+
+  function popNextAmbientEvent(now = performance.now()) {
+    while (state.pendingEvents.length) {
+      const ev = state.pendingEvents.shift();
+      if ((now - ev.queuedAt) <= 60000) return ev;
+    }
+    return null;
+  }
+
+  function isPlayerActionActive() {
+    if (state.drag || state.lure.active || state.treat || state.returningHome || state.act === 'nuzzle') return true;
+    const k = state.propTask?.kind;
+    return k === 'empty_jar_sad' || k === 'relight' || k === 'coffee_sniff' || k === 'steam_bat';
+  }
 
   function detectConversationKey(card) {
     const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
@@ -1233,6 +1342,42 @@
     }
   }
 
+  function spawnEmberSparks(cx, cy, count = 8) {
+    const now = performance.now();
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * (0.12 + Math.random() * 0.76);
+      const spd = 0.016 + Math.random() * 0.022;
+      particles.push({
+        kind: 'ember',
+        color: i % 3 === 0 ? '#FFE28A' : i % 2 === 0 ? '#FF8A3D' : '#F04E2A',
+        x: cx + (Math.random() - 0.5) * 4,
+        y: cy + (Math.random() - 0.5) * 3,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        g: 0.00008,
+        born: now + i * 24,
+        life: 520 + Math.random() * 180,
+      });
+    }
+  }
+
+  function spawnRefillSparkles(cx, cy, count = 10) {
+    const now = performance.now();
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
+      const spd = 0.018 + Math.random() * 0.016;
+      particles.push({
+        kind: 'spark',
+        x: cx + (Math.random() - 0.5) * 10,
+        y: cy + (Math.random() - 0.5) * 10,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 0.014,
+        born: now + i * 45,
+        life: 720,
+      });
+    }
+  }
+
   function spawnSleepZ() {
     particles.push({ kind: 'sleepZ', x: state.catX + 12, y: 40, vx: 0.005, vy: -0.011, born: performance.now(), life: 1500 });
   }
@@ -1279,6 +1424,12 @@
       if (state.act === 'walk') {
         state.targetX = state.homeX;
       }
+    }
+    state.focusTimer.durationMs = settings.focusMinutes * 60000;
+    if (!settings.focusTimerEnabled) {
+      state.focusTimer.active = false;
+      state.focusTimer.ended = false;
+      state.focusTimer.reminded = false;
     }
     state.nightFactor = isNightNow() ? 1 : 0;
     renderSettingsPanel();
@@ -1405,8 +1556,66 @@
     settingsEl.appendChild(rowDn);
     settingsEl.appendChild(mk('div', 'scc-set-sub', isNightNow() ? '当前：深夜暖光氛围（萤火虫与提灯全亮）' : '当前：日间柔和氛围（19:00 后自动入夜）'));
 
-    // 5b. Collapsible Interaction Cheat Sheet (keeps main canvas 100% tooltip-free while preventing forgetting!)
-    const helpBtn = mk('button', 'scc-set-help-toggle', state.helpOpen ? '▾ 交互速查（点击收起）' : '▸ 交互速查（8 项隐藏玩法）');
+    // 6. Coffee cup focus/break timer (toggle + duration stepper + quick presets)
+    const rowFt = mk('div', 'scc-set-row');
+    rowFt.appendChild(mk('span', '', '咖啡专注计时'));
+    const btnFt = mk('button', 'scc-set-btn', settings.focusTimerEnabled ? '已开启' : '关闭');
+    btnFt.type = 'button';
+    btnFt.setAttribute('data-active', settings.focusTimerEnabled ? '1' : '0');
+    btnFt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextEn = !settings.focusTimerEnabled;
+      if (!nextEn) {
+        state.focusTimer.active = false;
+        state.focusTimer.ended = false;
+        state.focusTimer.reminded = false;
+      }
+      applySettingsPatch({ focusTimerEnabled: nextEn });
+    });
+    rowFt.appendChild(btnFt);
+    settingsEl.appendChild(rowFt);
+
+    if (settings.focusTimerEnabled) {
+      const rowFtDur = mk('div', 'scc-set-row');
+      rowFtDur.appendChild(mk('span', '', '专注时长'));
+      const ftStep = mk('span', 'scc-set-step');
+      const ftDec = mk('button', 'scc-set-btn', '−');
+      ftDec.type = 'button';
+      ftDec.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ focusMinutes: settings.focusMinutes - 5 }); });
+      const ftVal = mk('span', 'scc-set-val', `${settings.focusMinutes}m`);
+      const ftInc = mk('button', 'scc-set-btn', '+');
+      ftInc.type = 'button';
+      ftInc.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ focusMinutes: settings.focusMinutes + 5 }); });
+      ftStep.appendChild(ftDec); ftStep.appendChild(ftVal); ftStep.appendChild(ftInc);
+      rowFtDur.appendChild(ftStep);
+      settingsEl.appendChild(rowFtDur);
+
+      const rowFtPre = mk('div', 'scc-set-row');
+      rowFtPre.appendChild(mk('span', '', '快捷档位'));
+      const ftSeg = mk('span', 'scc-set-seg');
+      for (const mins of [25, 45, 60]) {
+        const pb = mk('button', '', `${mins}m`);
+        pb.type = 'button';
+        pb.setAttribute('data-active', settings.focusMinutes === mins ? '1' : '0');
+        pb.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ focusMinutes: mins }); });
+        ftSeg.appendChild(pb);
+      }
+      rowFtPre.appendChild(ftSeg);
+      settingsEl.appendChild(rowFtPre);
+
+      const remMs = getFocusRemainingMs(Date.now());
+      const ftHint = state.focusTimer.ended
+        ? '咖啡已变凉，点击咖啡杯续杯开启新一轮'
+        : state.focusTimer.active
+          ? `进行中：约剩余 ${Math.max(1, Math.ceil(remMs / 60000))} 分钟（热气随余量渐弱）`
+          : '点击咖啡杯续杯后开始计时，变凉时猫会伸懒腰提醒';
+      settingsEl.appendChild(mk('div', 'scc-set-sub', ftHint));
+    } else {
+      settingsEl.appendChild(mk('div', 'scc-set-sub', '已关闭计时，咖啡杯保持常驻柔和热气'));
+    }
+
+    // 6b. Collapsible Interaction Cheat Sheet (keeps main canvas 100% tooltip-free while preventing forgetting!)
+    const helpBtn = mk('button', 'scc-set-help-toggle', state.helpOpen ? '▾ 交互速查（点击收起）' : '▸ 交互速查（完整玩法指南）');
     helpBtn.type = 'button';
     helpBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1417,21 +1626,24 @@
     if (state.helpOpen) {
       const helpBody = mk('div', 'scc-set-help-body');
       const items = [
-        '• 猫咪：滑动抚摸蹭手 / 单击萤火虫逗猫',
-        '• 猫咪：双击回右侧工位 / 右键回提灯旁假睡',
-        '• 小鱼干罐：按住拖出喂猫（身上直吃 / 地上跑吃）',
-        '• 煤油提灯：点击熄灭，猫会跑去拍亮',
-        '• 咖啡杯：点击续杯，附近猫会闻咖啡或拍热气',
-        '• 信号灯：左键试灯 / 右键打开本设置菜单',
+        '• 猫咪：滑动抚摸 / 单击萤火虫逗猫 / 双击回工位 / 右键假睡',
+        '• 小鱼干罐（周额度）：按住拖出喂猫；空罐(<5%)点击触发委屈扒罐，右键晃罐强行掉一条',
+        '• 煤油提灯（5h额度）：随余量变暗至余烬飘烟；点击熄灭后猫仍会拍亮',
+        '• 咖啡杯（模型+专注）：茶签/奶泡随模型档位变化；点击续杯开启专注计时',
+        '• 信号灯（上下文）：左键试灯 / 右键打开本设置菜单',
       ];
       for (const line of items) helpBody.appendChild(mk('div', '', line));
       settingsEl.appendChild(helpBody);
     }
 
-    // 6. Footer: Hide pet cleanly (with 1-click restore pill!)
+    // 7. Footer: Hide pet cleanly (with 1-click restore pill!)
     const foot = mk('div', 'scc-set-foot');
     const srcLabel = state.contextSource === 'obsidian-prism' ? ' (Prism)' : state.contextSource === 'agy-beautify' ? ' (Beautify)' : '';
-    foot.appendChild(mk('span', '', state.contextDetected ? `上下文监控：${state.contextPct}%${srcLabel}` : '监控面板：未检测到'));
+    const qParts = [];
+    if (state.fiveHourDetected) qParts.push(`5h:${state.fiveHourPct}%`);
+    if (state.weeklyDetected) qParts.push(`周:${state.weeklyPct}%`);
+    const qSuffix = qParts.length ? ` · ${qParts.join(' ')}` : '';
+    foot.appendChild(mk('span', '', state.contextDetected ? `上下文监控：${state.contextPct}%${srcLabel}${qSuffix}` : `监控面板：未检测到${qSuffix}`));
     const btnHide = mk('button', 'scc-set-btn', '临时隐藏桌宠');
     btnHide.type = 'button';
     btnHide.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ hidden: true }); });
@@ -1459,6 +1671,12 @@
     const sig = getSignalPos();
     // Calibrated from bat_0/1/2 paw bounds (-26/-30/-28): body clears signal post by +9px while extended paw taps post cleanly!
     return { x: Math.min(state.maxPatrolX, Math.max(state.minPatrolX, sig.sigX + SIGNAL_W + 24)), faceDir: -1 };
+  }
+
+  function getJarSitSpot() {
+    // Positioned right next to the treat jar so cat can paw/lean against the glass when empty or pat it happily on refill!
+    const ideal = jarX + META.jarW + 24;
+    return { x: Math.min(state.maxPatrolX, Math.max(jarX + META.jarW + 18, ideal)), faceDir: -1 };
   }
 
   // Checks whether stretching at (cx, faceDir) would overlap the coffee cup, oil lantern, or signal post!
@@ -1506,9 +1724,79 @@
 
   function startPropTask(kind, now, extra = null) {
     if (pretendSleep || settings.hidden || state.lure.active || state.drag || state.treat) return false;
-    if (state.hostMode === 'busy' || state.hostMode === 'waiting') return false;
+    const isPlayerTriggered = (kind === 'empty_jar_sad' || kind === 'relight');
+    if (!isPlayerTriggered && (state.hostMode === 'busy' || state.hostMode === 'waiting')) return false;
+    if (isPlayerTriggered && (state.hostMode === 'busy' || state.hostMode === 'waiting')) return false;
     state.returningHome = false;
     state.nuzzleUntil = 0;
+
+    if (kind === 'empty_jar_sad') {
+      if (!jarVisible) return false;
+      const spot = getJarSitSpot();
+      const dist = Math.abs(spot.x - state.catX);
+      state.propTask = {
+        kind: 'empty_jar_sad',
+        phase: dist > 6 ? 'move' : 'sad',
+        targetX: spot.x,
+        faceDir: spot.faceDir,
+        startedAt: now,
+        subAt: now,
+        tapsDone: 0,
+      };
+      if (dist > 6) {
+        setAct(dist >= FAR_RUN_DIST ? 'prop_run' : 'prop_walk');
+      } else {
+        state.catX = spot.x;
+        state.facing = spot.faceDir;
+        setAct('prop_jar_sad');
+        spawnSighPuff(state.catX, 40, -1);
+      }
+      updateTooltipText();
+      return true;
+    }
+
+    if (kind === 'weekly_reset_celebrate') {
+      if (!jarVisible) {
+        spawnHearts(state.catX, 34, 3);
+        spawnSparkles(state.catX, 36, 7);
+        return true;
+      }
+      const spot = getJarSitSpot();
+      const dist = Math.abs(spot.x - state.catX);
+      state.propTask = {
+        kind: 'weekly_reset_celebrate',
+        phase: dist > 6 ? 'move' : 'pat',
+        targetX: spot.x,
+        faceDir: spot.faceDir,
+        startedAt: now,
+        subAt: now,
+        tapsDone: 0,
+      };
+      if (dist > 6) {
+        setAct(dist >= FAR_RUN_DIST ? 'prop_run' : 'prop_walk');
+      } else {
+        state.catX = spot.x;
+        state.facing = spot.faceDir;
+        setAct('prop_bat');
+      }
+      return true;
+    }
+
+    if (kind === 'five_hour_reset_celebrate') {
+      const { lanCenterX } = getLanternPos();
+      state.facing = lanCenterX < state.catX ? -1 : 1;
+      spawnHearts(state.catX, 34, 2);
+      spawnSparkles(state.catX, 36, 7);
+      beginSafeStretch(now, true);
+      return true;
+    }
+
+    if (kind === 'focus_break_stretch') {
+      const { cupCenterX } = getCupPos();
+      state.facing = cupCenterX < state.catX ? -1 : 1;
+      beginSafeStretch(now, true);
+      return true;
+    }
 
     if (kind === 'signal_switch') {
       const sig = getSignalPos();
@@ -1605,7 +1893,8 @@
     state.lanternWobbleUntil = now + 260;
     if (state.lanternOff) {
       state.lanternOff = false;
-      spawnSparkles(lanCenterX, lanY + META.lanH * 0.55, 7);
+      if (state.fiveHourTier === 0) spawnEmberSparks(lanCenterX, lanY + META.lanH * 0.56, 7);
+      else spawnSparkles(lanCenterX, lanY + META.lanH * 0.55, 7);
       if (state.propTask?.kind === 'relight') {
         cancelPropTask();
         setAct('sit');
@@ -1617,7 +1906,7 @@
         cancelPropTask();
         setAct('sit');
       }
-      // If cat is awake & free, cat notices the extinguished lantern and walks over to pat it back ON!
+      // Priority: right-click sleep > player active interactions (relight works at ALL 5h tiers, never locked!)
       if (!pretendSleep && !state.lure.active && !state.drag && !state.treat && state.hostMode !== 'busy' && state.hostMode !== 'waiting') {
         startPropTask('relight', now);
       }
@@ -1631,16 +1920,27 @@
     state.cupJiggleUntil = now + 280;
     state.cupRefillSteamUntil = now + 4200;
     state.cupClickCount++;
+
+    // Start or reset focus/break timer when enabled (uses wall-clock Date.now() to stay accurate across background tabs)
+    if (settings.focusTimerEnabled) {
+      state.focusTimer.active = true;
+      state.focusTimer.startedAt = Date.now();
+      state.focusTimer.durationMs = settings.focusMinutes * 60000;
+      state.focusTimer.ended = false;
+      state.focusTimer.reminded = false;
+      if (state.settingsOpen) renderSettingsPanel();
+    }
+
     // Immediate rich rising burst of warm coffee steam!
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       steamPuffs.push({
         x: cupCenterX + (Math.random() - 0.5) * 6,
         y: LEDGE_LY - META.cupH + 1 - i * 2.5,
         vx: (Math.random() - 0.5) * 0.004,
-        vy: -0.015 - Math.random() * 0.004,
+        vy: -0.0155 - Math.random() * 0.004,
         swayPhase: Math.random() * Math.PI * 2,
         born: now + i * 55,
-        life: 2100,
+        life: 2200,
         thick: true,
       });
     }
@@ -1649,7 +1949,9 @@
       const spot = getCoffeeSitSpot();
       const nearCup = Math.abs(state.catX - spot.x) <= 44;
       state.watchSteamUntil = now + 3400;
-      if (nearCup && !state.propTask) {
+      const canPreemptTask = !state.propTask || state.propTask.kind === 'lantern_warm' || state.propTask.kind === 'weekly_reset_celebrate';
+      if (nearCup && canPreemptTask) {
+        if (state.propTask) cancelPropTask();
         // Alternate delightful nearby reactions on cup click: watch -> bat steam -> sniff & bitter recoil!
         const mode = state.cupClickCount % 3;
         if (mode === 2) startPropTask('steam_bat', now);
@@ -1664,6 +1966,24 @@
         updateTooltipText();
       }
     }
+  }
+
+  function handleJarRightClick(now) {
+    if (!jarVisible) return;
+    const jarY = LEDGE_LY - META.jarH + 2;
+    const jarCenterX = jarX + META.jarW * 0.5;
+    if (!isWeeklyJarEmpty()) {
+      // Gentle playful rattle when jar still has treats
+      state.jarShakeUntil = now + 220;
+      return;
+    }
+    // Empty jar (<5% weekly quota): right-click shakes jar vigorously to force-drop 1 emergency fish treat!
+    state.jarHardShakeUntil = now + 520;
+    spawnCrumbs(jarCenterX, jarY + 8);
+    spawnSparkles(jarCenterX, jarY + 6, 5);
+    if (pretendSleep) return; // Priority: right-click pretend sleep > player interactions
+    if (state.hostMode === 'busy' || state.hostMode === 'waiting') return;
+    dropTreatOnGround(jarX + META.jarW + 20, jarY + 6);
   }
 
   function handleSignalClick(now) {
@@ -1695,7 +2015,8 @@
 
   // ---- FIREFLY LURE ----
   function startFireflyLure(clientX, clientY) {
-    wakeFromSleepIfNeeded();
+    // Priority: right-click pretend sleep > player interactions (right-click cat to wake)
+    if (pretendSleep) return;
     cancelFishDrag();
     cancelPropTask();
     state.returningHome = false;
@@ -1752,7 +2073,7 @@
   }
 
   function recallCatHome(now) {
-    wakeFromSleepIfNeeded();
+    if (pretendSleep) return;
     stopFireflyLure();
     cancelFishDrag();
     cancelPropTask();
@@ -1878,11 +2199,27 @@
     if (e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    const now = performance.now();
+
+    // Empty jar (<5% weekly quota): no fish dragged out; triggers sad empty-jar pawing Easter egg!
+    if (isWeeklyJarEmpty()) {
+      state.jarShakeUntil = now + 280;
+      spawnDustPuffs(jarX + META.jarW * 0.5, LEDGE_LY - META.jarH + 10, 1, 2);
+      if (pretendSleep) return; // Priority: right-click pretend sleep > player interactions
+      stopFireflyLure();
+      state.treat = null;
+      if (state.hostMode !== 'busy' && state.hostMode !== 'waiting') {
+        cancelPropTask();
+        startPropTask('empty_jar_sad', now);
+      }
+      return;
+    }
+
+    if (pretendSleep) return; // Priority: right-click pretend sleep > player interactions
     stopFireflyLure();
     cancelPropTask();
-    wakeFromSleepIfNeeded();
     state.doneUntil = 0;
-    computeHostMode(performance.now());
+    computeHostMode(now);
 
     const pos = clientToStageLogical(e.clientX, e.clientY);
     state.drag = {
@@ -2068,7 +2405,8 @@
     if (!sr) return;
     const onCat = isPointInCat(e.clientX, e.clientY, sr);
     const onSignal = isPointInSignal(e.clientX, e.clientY, sr);
-    const onProp = onSignal || isPointInJar(e.clientX, e.clientY, sr) || isPointInLantern(e.clientX, e.clientY, sr) || isPointInCup(e.clientX, e.clientY, sr);
+    const onJar = isPointInJar(e.clientX, e.clientY, sr);
+    const onProp = onSignal || onJar || isPointInLantern(e.clientX, e.clientY, sr) || isPointInCup(e.clientX, e.clientY, sr);
     if (onCat || onProp) {
       e.preventDefault();
       e.stopPropagation();
@@ -2079,6 +2417,9 @@
         else togglePretendSleep(performance.now());
       } else if (onSignal) {
         toggleSettingsPanel();
+      } else if (onJar) {
+        closeSettingsPanel();
+        handleJarRightClick(performance.now());
       }
       return;
     }
@@ -2303,6 +2644,251 @@
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
+  function parseResetTimestampMs(raw) {
+    if (raw == null || raw === '') return 0;
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw <= 0) return 0;
+      return raw > 1e11 ? raw : (raw > 1e8 ? raw * 1000 : 0);
+    }
+    const parsed = Date.parse(String(raw));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  function parseCountdownMs(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim();
+    if (!s || s === '—' || s === '-') return null;
+    if (/即将刷新|即将重置|refreshing|resetting|soon|now/i.test(s)) return 0;
+    let totalMs = 0;
+    let matched = false;
+    const re = /(\d+(?:\.\d+)?)\s*(d|days?|天|h|hrs?|hours?|小时|时|m|mins?|minutes?|分钟|分|s|secs?|seconds?|秒)/gi;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const val = Number.parseFloat(m[1]);
+      if (!Number.isFinite(val)) continue;
+      const unit = m[2].toLowerCase();
+      if (unit.startsWith('d') || unit === '天') totalMs += val * 86400000;
+      else if (unit.startsWith('h') || unit === '小时' || unit === '时') totalMs += val * 3600000;
+      else if (unit.startsWith('m') || unit === '分钟' || unit === '分') totalMs += val * 60000;
+      else if (unit.startsWith('s') || unit === '秒') totalMs += val * 1000;
+      matched = true;
+    }
+    return matched ? Math.round(totalMs) : null;
+  }
+
+  function parseModelBrandAndEffort(rawLabel, explicitEffort = '') {
+    const label = String(rawLabel || '').replace(/\s+/g, ' ').trim();
+    const effortSrc = `${String(explicitEffort || '').trim()} ${label}`.trim();
+    // Exact Antigravity model roster: Orchestrator checked BEFORE Gemini Neon since "Orchestrator Gemini Neon" contains both!
+    let brand = 'default';
+    if (/orchestrator/i.test(label)) brand = 'orchestrator';
+    else if (/claude|opus|sonnet|haiku|anthropic/i.test(label)) brand = 'claude';
+    else if (/\bneon\b/i.test(label)) brand = 'neon';
+    else if (/\bcarbon\b/i.test(label)) brand = 'carbon';
+    else if (/\bhelium\b/i.test(label)) brand = 'helium';
+    else if (/\bhydrogen\b/i.test(label)) brand = 'hydrogen';
+    else if (/gemini|flash|pro/i.test(label)) brand = 'gemini';
+
+    let effort = 'normal';
+    if (/xhigh|extra[\s-]*high|ultra|超高|极高|超深/i.test(effortSrc)) effort = 'xhigh';
+    else if (/\b(?:high|max|thinking)\b|(?:^|[\s(（·\-/])(?:深度思考|高思考|思考|高)(?:[\s)）·\-/]|$)/i.test(effortSrc)) effort = 'high';
+    else if (/\b(?:low|lite|minimal)\b|(?:^|[\s(（·\-/])(?:低思考|极低|最低|低)(?:[\s)）·\-/]|$)/i.test(effortSrc)) effort = 'low';
+    else if (/\b(?:medium|med)\b|(?:^|[\s(（·\-/])(?:中思考|中等|中)(?:[\s)）·\-/]|$)/i.test(effortSrc)) effort = 'medium';
+    else if (/\bauto\b|(?:^|[\s(（·\-/])自动(?:[\s)）·\-/]|$)/i.test(effortSrc)) effort = 'auto';
+
+    return { label, brand, effort };
+  }
+
+  function extractCleanTriggerText(el) {
+    if (!el) return '';
+    const attrLabel = el.getAttribute?.('data-model-label');
+    if (attrLabel && String(attrLabel).trim()) return String(attrLabel).trim();
+    const raw = String(el.textContent || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+    // Strip leading short crystal badges like "10Ne " if textContent concatenated them
+    return raw.replace(/^\d{1,2}[A-Z][a-z]?\s+/, '').trim();
+  }
+
+  function readModelAndEffort(card, prismSnap, prismBar) {
+    let rawLabel = '';
+    let explicitEffort = '';
+
+    const inputBox = card?.closest?.('[data-testid="agent-input-box"]') || card || null;
+    const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
+    const trigger =
+      inputBox?.querySelector?.('[data-testid="model-selector-trigger"]') ||
+      conv?.querySelector?.('[data-testid="model-selector-trigger"]') ||
+      D.querySelector?.('[data-testid="model-selector-trigger"]') ||
+      null;
+
+    if (trigger) {
+      rawLabel = extractCleanTriggerText(trigger);
+      const effBadge = trigger.querySelector?.('[data-ag-cs-effort]');
+      if (effBadge) {
+        explicitEffort = effBadge.getAttribute?.('data-ag-cs-effort') || effBadge.textContent || '';
+      }
+    }
+
+    const effBar =
+      inputBox?.querySelector?.('[data-testid="orchestrator-effort-bar"]') ||
+      conv?.querySelector?.('[data-testid="orchestrator-effort-bar"]') ||
+      D.querySelector?.('[data-testid="orchestrator-effort-bar"]') ||
+      null;
+    if (effBar && !explicitEffort) {
+      const activeEff = effBar.querySelector?.('[aria-pressed="true"], [data-state="on"], [data-active="true"]');
+      if (activeEff) explicitEffort = activeEff.getAttribute?.('data-effort') || activeEff.textContent || '';
+    }
+
+    if (!rawLabel) {
+      rawLabel = String(
+        prismSnap?.speed?.context?.selectedModel ||
+        prismSnap?.speed?.context?.model ||
+        prismSnap?.speed?.model ||
+        ''
+      ).trim();
+    }
+    if (!rawLabel && prismBar?.shadowRoot) {
+      const mNode = prismBar.shadowRoot.getElementById?.('context-model') || prismBar.shadowRoot.querySelector?.('#context-model');
+      const txt = String(mNode?.textContent || '').trim();
+      if (txt && txt !== '—' && txt !== '-') rawLabel = txt;
+    }
+    if (!rawLabel) {
+      try {
+        const dbgModel = W.__agCsPulseBridgeInst?.getDebugState?.()?.model;
+        if (dbgModel) rawLabel = String(dbgModel).trim();
+      } catch {}
+    }
+
+    if (!rawLabel || rawLabel === '—' || rawLabel === '-') {
+      return { modelName: '', modelBrand: 'default', effortTier: 'normal', modelDetected: false };
+    }
+    const parsed = parseModelBrandAndEffort(rawLabel, explicitEffort);
+    return {
+      modelName: parsed.label,
+      modelBrand: parsed.brand,
+      effortTier: parsed.effort,
+      modelDetected: true,
+    };
+  }
+
+  function readQuotaWindowObj(b, nowWall) {
+    if (!b || typeof b !== 'object' || b.available === false || b.disabled) return null;
+    const resetAtMs = parseResetTimestampMs(b.resetAt ?? b.resetTime);
+    if (b.expired || (resetAtMs > 0 && resetAtMs <= nowWall)) {
+      return { pct: 100, resetAtMs, etaMs: 0, expired: true };
+    }
+    const raw = Number(b.remaining ?? b.remainingFraction);
+    if (!Number.isFinite(raw)) return null;
+    const frac = raw > 1.0001 ? Math.min(1, raw / 100) : Math.max(0, Math.min(1, raw));
+    const pct = Math.round(frac * 100);
+    const etaMs = resetAtMs > 0 ? Math.max(0, resetAtMs - nowWall) : null;
+    return { pct, resetAtMs, etaMs, expired: false };
+  }
+
+  function classifyQuotaGroupKind(g) {
+    if (!g || typeof g !== 'object') return 'other';
+    const text = [
+      g.id, g.groupId, g.name, g.label, g.displayName, g.description,
+      g.windows?.['5h']?.id || g.fiveHour?.id,
+      g.windows?.weekly?.id || g.weekly?.id,
+    ].filter(Boolean).join(' ');
+    if (/claude|opus|sonnet|haiku|anthropic/i.test(text)) return 'claude';
+    if (/gemini|google|neon|carbon|hydrogen|helium|orchestrator|wtu/i.test(text)) return 'gemini';
+    return 'other';
+  }
+
+  function resolveActiveQuotaGroup(groups, modelLabel) {
+    if (!Array.isArray(groups) || !groups.length) return null;
+    const list = groups.filter((g) => g && typeof g === 'object');
+    if (!list.length) return null;
+    try {
+      const viaCore = W.__agCsUsageCore?.chooseQuotaGroup?.(list, modelLabel);
+      if (viaCore) return viaCore;
+    } catch {}
+    try {
+      const viaSkin = W.__agPrismCapsuleSkin?.resolveQuotaGroup?.(list, modelLabel, W);
+      if (viaSkin) return viaSkin;
+    } catch {}
+    const ms = String(modelLabel || '').toLowerCase();
+    const byKind = (k) => list.find((g) => classifyQuotaGroupKind(g) === k);
+    if (/claude|opus|sonnet|haiku|anthropic/.test(ms)) {
+      const cl = byKind('claude');
+      if (cl) return cl;
+    } else if (/gemini|carbon|hydrogen|neon|helium|orchestrator|pro|flash/.test(ms)) {
+      const gm = byKind('gemini');
+      if (gm) return gm;
+    }
+    return list.find((g) => (g.windows?.['5h'] || g.fiveHour || g.windows?.weekly || g.weekly)) || byKind('gemini') || list[0];
+  }
+
+  function parseQuotaDomNode(sr, selectors, nowWall) {
+    if (!sr) return null;
+    for (const sel of selectors) {
+      const node = sel.startsWith('#') ? (sr.getElementById?.(sel.slice(1)) || sr.querySelector?.(sel)) : sr.querySelector?.(sel);
+      if (!node) continue;
+      const parentChip = node.closest?.('button, .chip') || node.parentElement;
+      const combined = `${node.textContent || ''} ${node.getAttribute?.('title') || ''} ${parentChip?.getAttribute?.('title') || ''} ${parentChip?.getAttribute?.('aria-label') || ''}`;
+      const pct = parsePctText(combined);
+      if (pct !== null) {
+        const etaMs = parseCountdownMs(combined);
+        return {
+          pct,
+          resetAtMs: etaMs !== null ? nowWall + etaMs : 0,
+          etaMs,
+          expired: etaMs === 0,
+        };
+      }
+    }
+    return null;
+  }
+
+  function readQuotaMetrics(prismBar, prismSnap, modelLabel) {
+    const nowWall = Date.now();
+    let groups = Array.isArray(prismSnap?.groups) ? prismSnap.groups : null;
+    if ((!groups || !groups.length) && W.__agPrismMetricsLast && typeof W.__agPrismMetricsLast.values === 'function') {
+      try {
+        for (const cached of W.__agPrismMetricsLast.values()) {
+          if (Array.isArray(cached?.groups) && cached.groups.length) {
+            groups = cached.groups;
+            break;
+          }
+        }
+      } catch {}
+    }
+
+    let fiveHour = null;
+    let weekly = null;
+    let quotaGroup = '';
+
+    if (groups && groups.length) {
+      const grp = resolveActiveQuotaGroup(groups, modelLabel);
+      if (grp) {
+        quotaGroup = String(grp.id || grp.groupId || classifyQuotaGroupKind(grp) || 'default');
+        fiveHour = readQuotaWindowObj(grp.windows?.['5h'] || grp.fiveHour, nowWall);
+        weekly = readQuotaWindowObj(grp.windows?.weekly || grp.weekly, nowWall);
+      }
+    }
+
+    const sr = prismBar?.shadowRoot || null;
+    if (sr) {
+      if (!fiveHour) {
+        fiveHour = parseQuotaDomNode(sr, ['#five-balance', '#context-five-quota', '[data-window="5h"] .pv-qval'], nowWall);
+      }
+      if (!weekly) {
+        weekly = parseQuotaDomNode(sr, ['#week-balance', '#context-week-quota', '[data-window="weekly"] .pv-qval'], nowWall);
+      }
+      if (!quotaGroup && (fiveHour || weekly)) {
+        const chipTitle = String(
+          sr.querySelector?.('[data-card="five"]')?.getAttribute?.('title') ||
+          sr.querySelector?.('[data-card="week"]')?.getAttribute?.('title') ||
+          modelLabel || ''
+        );
+        quotaGroup = /claude|anthropic|gpt|openai/i.test(chipTitle) ? 'claude' : /gemini|neon|carbon|hydrogen|orchestrator/i.test(chipTitle) ? 'gemini' : 'dom';
+      }
+    }
+
+    return { fiveHour, weekly, quotaGroup };
+  }
+
   function findObsidianPrismPulseBar(card) {
     const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
     const cardInSide = Boolean(card?.closest?.(PRISM_SIDE_SEL));
@@ -2332,12 +2918,14 @@
     let tokPerSec = 0;
     let contextPct = 0;
     let contextDetected = false;
+    let snap = null;
 
     const bar = findObsidianPrismPulseBar(card);
     if (bar) {
       try {
-        const snap = W.__agPrismTelemetry?.getSnapshotForBar?.(bar);
-        if (snap && !snap.offline && !snap.stale) {
+        const s = W.__agPrismTelemetry?.getSnapshotForBar?.(bar);
+        if (s && !s.offline && !s.stale) {
+          snap = s;
           const ctxObj = snap.speed?.context || snap.context;
           const frac = ctxObj?.usedFraction;
           if (Number.isFinite(frac) && (frac > 0 || Number(ctxObj?.maxTokens) > 0 || ctxObj?.usedTokens != null)) {
@@ -2397,7 +2985,7 @@
       } catch {}
     }
 
-    return { tokPerSec, contextPct, contextDetected };
+    return { tokPerSec, contextPct, contextDetected, bar, snap };
   }
 
   function readBeautifyMetrics() {
@@ -2423,10 +3011,20 @@
 
   function readHostMetrics(card) {
     const prism = readObsidianPrismMetrics(card);
+    const model = readModelAndEffort(card, prism.snap, prism.bar);
+    const quota = readQuotaMetrics(prism.bar, prism.snap, model.modelName);
+
     if (prism.contextDetected) {
       let tokPerSec = prism.tokPerSec;
       if (tokPerSec <= 0) tokPerSec = readBeautifyMetrics().tokPerSec;
-      return { tokPerSec, contextPct: prism.contextPct, contextDetected: true, contextSource: 'obsidian-prism' };
+      return {
+        tokPerSec,
+        contextPct: prism.contextPct,
+        contextDetected: true,
+        contextSource: 'obsidian-prism',
+        ...model,
+        ...quota,
+      };
     }
     const beautify = readBeautifyMetrics();
     if (beautify.contextDetected) {
@@ -2435,6 +3033,8 @@
         contextPct: beautify.contextPct,
         contextDetected: true,
         contextSource: 'agy-beautify',
+        ...model,
+        ...quota,
       };
     }
     return {
@@ -2442,6 +3042,8 @@
       contextPct: 0,
       contextDetected: false,
       contextSource: null,
+      ...model,
+      ...quota,
     };
   }
 
@@ -2535,6 +3137,220 @@
     state.hostMode = 'idle';
   }
 
+  function triggerWeeklyResetCelebration(now, prevVisualTier) {
+    state.lastWeeklyResetCelebrationAt = now;
+    const fromLevel = Math.max(0, Math.min(4, prevVisualTier));
+    state.weeklyTier = 4;
+    state.pendingWeeklyTier = null;
+    state.pendingWeeklySince = 0;
+    const jarY = LEDGE_LY - META.jarH + 2;
+    const jarCenterX = jarX + META.jarW * 0.5;
+    state.jarRefillAnim = {
+      startAt: now,
+      fromLevel,
+      toLevel: 4,
+      durMs: fromLevel < 4 ? 1450 : 950,
+      effectsOnly: fromLevel >= 4,
+    };
+    if (jarVisible) {
+      spawnRefillSparkles(jarCenterX, jarY + META.jarH * 0.45, fromLevel < 4 ? 12 : 9);
+    }
+    queueAmbientEvent('weekly_reset', now);
+  }
+
+  function triggerFiveHourResetCelebration(now) {
+    state.lastFiveHourResetCelebrationAt = now;
+    state.fiveHourTier = 3;
+    state.pendingFiveHourTier = null;
+    state.pendingFiveHourSince = 0;
+    state.lanternOff = false;
+    state.lanternResetFlashUntil = now + 1150;
+    const { lanCenterX, lanY } = getLanternPos();
+    spawnRefillSparkles(lanCenterX, lanY + META.lanH * 0.55, 11);
+    queueAmbientEvent('five_hour_reset', now);
+  }
+
+  function stepFocusTimer(now = performance.now()) {
+    if (!settings.focusTimerEnabled) return;
+    const ft = state.focusTimer;
+    if (!ft.active || ft.ended) return;
+    const dur = Math.max(60000, ft.durationMs || settings.focusMinutes * 60000);
+    if ((Date.now() - ft.startedAt) >= dur) {
+      ft.ended = true;
+      ft.active = false;
+      if (!ft.reminded) {
+        ft.reminded = true;
+        queueAmbientEvent('focus_break_stretch', now);
+      }
+      if (state.settingsOpen) renderSettingsPanel();
+    }
+  }
+
+  function checkWindowResetEvent(prev, next, nowWall) {
+    if (!prev || !prev.initialized || !next || next.pct < 95) return false;
+    const countdownRolledOver =
+      (prev.resetAtMs > 0 && nowWall >= prev.resetAtMs - 5000 && (next.resetAtMs === 0 || next.resetAtMs > prev.resetAtMs + 60000 || next.expired)) ||
+      (prev.etaMs !== null && prev.etaMs <= 90000 && (next.etaMs === null || next.etaMs > prev.etaMs + 60000 || next.expired));
+    const jumpedBackToFull =
+      prev.pct <= 90 &&
+      next.pct >= 98 &&
+      (
+        (next.resetAtMs > 0 && prev.resetAtMs > 0 && next.resetAtMs > prev.resetAtMs + 60000) ||
+        (next.etaMs !== null && prev.etaMs !== null && next.etaMs > prev.etaMs + 60000) ||
+        next.expired
+      );
+    return Boolean(countdownRolledOver || jumpedBackToFull);
+  }
+
+  function syncQuotaAndModelState(metrics, now) {
+    const nowWall = Date.now();
+    let changedForUi = false;
+
+    // 1. Model brand & thinking effort (debounced briefly to avoid flicker while menu renders)
+    if (metrics.modelDetected) {
+      const sig = `${metrics.modelBrand}|${metrics.effortTier}|${metrics.modelName}`;
+      if (!state.modelDetected) {
+        state.modelName = metrics.modelName;
+        state.modelBrand = metrics.modelBrand;
+        state.effortTier = metrics.effortTier;
+        state.modelDetected = true;
+        state.pendingModelSig = '';
+        state.pendingModelSince = 0;
+      } else if (`${state.modelBrand}|${state.effortTier}|${state.modelName}` !== sig) {
+        if (state.pendingModelSig !== sig) {
+          state.pendingModelSig = sig;
+          state.pendingModelSince = now;
+        } else if ((now - state.pendingModelSince) >= MODEL_DEBOUNCE_MS) {
+          state.modelName = metrics.modelName;
+          state.modelBrand = metrics.modelBrand;
+          state.effortTier = metrics.effortTier;
+          state.pendingModelSig = '';
+          state.pendingModelSince = 0;
+        }
+      } else {
+        state.pendingModelSig = '';
+        state.pendingModelSince = 0;
+      }
+    }
+
+    // 2. Quota group switch guard: switching Claude <-> Gemini silently updates baselines without firing reset celebrations!
+    const nextGroup = String(metrics.quotaGroup || '');
+    const groupSwitched = Boolean(nextGroup && state.quotaGroup && nextGroup !== state.quotaGroup);
+    if (nextGroup) state.quotaGroup = nextGroup;
+    if (groupSwitched) {
+      state.quotaHistory.fiveHour = null;
+      state.quotaHistory.weekly = null;
+      state.pendingFiveHourTier = null;
+      state.pendingFiveHourSince = 0;
+      state.pendingWeeklyTier = null;
+      state.pendingWeeklySince = 0;
+    }
+
+    // 3. 5h quota sync (oil lantern)
+    if (metrics.fiveHour) {
+      const fh = metrics.fiveHour;
+      const prevHist = state.quotaHistory.fiveHour;
+      const isReset = !groupSwitched && checkWindowResetEvent(prevHist, fh, nowWall);
+      if (state.fiveHourPct !== fh.pct || !state.fiveHourDetected) changedForUi = true;
+      state.fiveHourPct = fh.pct;
+      state.fiveHourResetAt = fh.resetAtMs || 0;
+      state.fiveHourEtaMs = fh.etaMs;
+      state.fiveHourDetected = true;
+      state.fiveHourLastSeenAt = now;
+
+      const desiredTier = getFiveHourLanternTier(fh.pct);
+      if (isReset && (!state.lastFiveHourResetCelebrationAt || (now - state.lastFiveHourResetCelebrationAt) >= QUOTA_RESET_COOLDOWN_MS)) {
+        triggerFiveHourResetCelebration(now);
+      } else if (!prevHist || groupSwitched) {
+        state.fiveHourTier = desiredTier;
+        state.pendingFiveHourTier = null;
+        state.pendingFiveHourSince = 0;
+      } else if (desiredTier !== state.fiveHourTier) {
+        if (state.pendingFiveHourTier !== desiredTier) {
+          state.pendingFiveHourTier = desiredTier;
+          state.pendingFiveHourSince = now;
+        } else if ((now - state.pendingFiveHourSince) >= QUOTA_TIER_DEBOUNCE_MS) {
+          state.fiveHourTier = desiredTier;
+          state.pendingFiveHourTier = null;
+          state.pendingFiveHourSince = 0;
+        }
+      } else {
+        state.pendingFiveHourTier = null;
+        state.pendingFiveHourSince = 0;
+      }
+
+      state.quotaHistory.fiveHour = {
+        initialized: true,
+        pct: fh.pct,
+        resetAtMs: fh.resetAtMs || 0,
+        etaMs: fh.etaMs,
+      };
+    } else if (state.fiveHourDetected && (now - state.fiveHourLastSeenAt) >= QUOTA_MISSING_GRACE_MS) {
+      // Graceful fallback to full/default state if telemetry vanishes cleanly
+      state.fiveHourDetected = false;
+      state.fiveHourPct = 100;
+      state.fiveHourTier = 3;
+      state.fiveHourResetAt = 0;
+      state.fiveHourEtaMs = null;
+      state.pendingFiveHourTier = null;
+      state.pendingFiveHourSince = 0;
+      changedForUi = true;
+    }
+
+    // 4. Weekly quota sync (treat jar)
+    if (metrics.weekly) {
+      const wk = metrics.weekly;
+      const prevHist = state.quotaHistory.weekly;
+      const prevVisualTier = state.weeklyTier;
+      const isReset = !groupSwitched && checkWindowResetEvent(prevHist, wk, nowWall);
+      if (state.weeklyPct !== wk.pct || !state.weeklyDetected) changedForUi = true;
+      state.weeklyPct = wk.pct;
+      state.weeklyResetAt = wk.resetAtMs || 0;
+      state.weeklyEtaMs = wk.etaMs;
+      state.weeklyDetected = true;
+      state.weeklyLastSeenAt = now;
+
+      const desiredTier = getWeeklyJarTier(wk.pct);
+      if (isReset && (!state.lastWeeklyResetCelebrationAt || (now - state.lastWeeklyResetCelebrationAt) >= QUOTA_RESET_COOLDOWN_MS)) {
+        triggerWeeklyResetCelebration(now, prevVisualTier);
+      } else if (!prevHist || groupSwitched) {
+        state.weeklyTier = desiredTier;
+        state.pendingWeeklyTier = null;
+        state.pendingWeeklySince = 0;
+      } else if (desiredTier !== state.weeklyTier) {
+        if (state.pendingWeeklyTier !== desiredTier) {
+          state.pendingWeeklyTier = desiredTier;
+          state.pendingWeeklySince = now;
+        } else if ((now - state.pendingWeeklySince) >= QUOTA_TIER_DEBOUNCE_MS) {
+          state.weeklyTier = desiredTier;
+          state.pendingWeeklyTier = null;
+          state.pendingWeeklySince = 0;
+        }
+      } else {
+        state.pendingWeeklyTier = null;
+        state.pendingWeeklySince = 0;
+      }
+
+      state.quotaHistory.weekly = {
+        initialized: true,
+        pct: wk.pct,
+        resetAtMs: wk.resetAtMs || 0,
+        etaMs: wk.etaMs,
+      };
+    } else if (state.weeklyDetected && (now - state.weeklyLastSeenAt) >= QUOTA_MISSING_GRACE_MS) {
+      state.weeklyDetected = false;
+      state.weeklyPct = 100;
+      state.weeklyTier = 4;
+      state.weeklyResetAt = 0;
+      state.weeklyEtaMs = null;
+      state.pendingWeeklyTier = null;
+      state.pendingWeeklySince = 0;
+      changedForUi = true;
+    }
+
+    if (changedForUi && state.settingsOpen) renderSettingsPanel();
+  }
+
   function pollHostState() {
     if (destroyed || D.hidden) return;
     if (!ensureMounted()) return;
@@ -2594,6 +3410,9 @@
       state.contextSource = metrics.contextSource;
       if (state.settingsOpen) renderSettingsPanel();
     }
+
+    syncQuotaAndModelState(metrics, now);
+    stepFocusTimer(now);
 
     if (state.contextDetected) {
       const desired = getDesiredSignalAspect();
@@ -2896,6 +3715,98 @@
       return;
     }
 
+    // 0b. Empty Treat Jar Sad Reaction (<5% weekly quota): walk/run to jar -> paw & plead sadly -> return to idle
+    if (task.kind === 'empty_jar_sad') {
+      if (task.phase === 'move') {
+        const dx = task.targetX - state.catX;
+        const absDx = Math.abs(dx);
+        if (absDx > 2.5) {
+          const isRun = (state.act === 'prop_run' && absDx > 14) || absDx >= FAR_RUN_DIST;
+          setAct(isRun ? 'prop_run' : 'prop_walk');
+          state.facing = dx < 0 ? -1 : 1;
+          if (isRun) stepBoundingRun(now, dt, dx, 86);
+          else {
+            state.runSpeedCur = 0;
+            const step = Math.sign(dx) * Math.min(absDx, (30 * dt) / 1000);
+            state.catX += step;
+            state.walkPhase += (Math.abs(step) / WALK_STRIDE_PX) * Math.PI * 2;
+          }
+        } else {
+          state.catX = task.targetX;
+          state.facing = task.faceDir;
+          state.runSpeedCur = 0;
+          task.phase = 'sad';
+          task.subAt = now;
+          task.tapsDone = 0;
+          setAct('prop_jar_sad');
+          state.jarShakeUntil = now + 260;
+          spawnSighPuff(state.catX, 40, -1);
+        }
+        return;
+      }
+      if (task.phase === 'sad') {
+        const elapsed = now - task.subAt;
+        if (elapsed >= 1200 && task.tapsDone === 0) {
+          task.tapsDone = 1;
+          state.jarShakeUntil = now + 220;
+        }
+        if (elapsed >= 3400) {
+          cancelPropTask();
+          setAct('sit');
+          state.nextAutoActAt = now + 8500;
+        }
+        return;
+      }
+      return;
+    }
+
+    // 0c. Weekly Quota Reset Celebration: run to freshly filled jar -> pat jar happily -> burst hearts & sparkles!
+    if (task.kind === 'weekly_reset_celebrate') {
+      if (task.phase === 'move') {
+        const dx = task.targetX - state.catX;
+        const absDx = Math.abs(dx);
+        if (absDx > 2.5) {
+          const isRun = (state.act === 'prop_run' && absDx > 14) || absDx >= FAR_RUN_DIST;
+          setAct(isRun ? 'prop_run' : 'prop_walk');
+          state.facing = dx < 0 ? -1 : 1;
+          if (isRun) stepBoundingRun(now, dt, dx, 94);
+          else {
+            state.runSpeedCur = 0;
+            const step = Math.sign(dx) * Math.min(absDx, (32 * dt) / 1000);
+            state.catX += step;
+            state.walkPhase += (Math.abs(step) / WALK_STRIDE_PX) * Math.PI * 2;
+          }
+        } else {
+          state.catX = task.targetX;
+          state.facing = task.faceDir;
+          state.runSpeedCur = 0;
+          task.phase = 'pat';
+          task.subAt = now;
+          task.tapsDone = 0;
+          setAct('prop_bat');
+        }
+        return;
+      }
+      if (task.phase === 'pat') {
+        const elapsed = now - task.subAt;
+        const jarY = LEDGE_LY - META.jarH + 2;
+        const jarCenterX = jarX + META.jarW * 0.5;
+        if (elapsed >= 330 && task.tapsDone === 0) {
+          task.tapsDone = 1;
+          state.jarShakeUntil = now + 240;
+          spawnSparkles(jarCenterX, jarY + 12, 8);
+          spawnHearts(state.catX, 34, 3);
+        }
+        if (elapsed >= 980) {
+          cancelPropTask();
+          setAct('sit');
+          state.nextAutoActAt = now + 9000;
+        }
+        return;
+      }
+      return;
+    }
+
     // 1. Relight extinguished lantern: notice curiously -> walk/run over -> pat twice -> light flares back ON!
     if (task.kind === 'relight') {
       if (!state.lanternOff && task.phase !== 'done_celebrate') {
@@ -2960,8 +3871,14 @@
           task.tapsDone = 2;
           state.lanternOff = false;
           state.lanternWobbleUntil = now + 260;
-          spawnSparkles(lanCenterX, lanY + META.lanH * 0.55, 9);
-          spawnHearts(state.catX, 34, 2);
+          if (state.fiveHourTier === 0) {
+            // Soft binding (<10%): pat out warm sparks to sustain weak glowing ember — interaction is never locked!
+            spawnEmberSparks(lanCenterX, lanY + META.lanH * 0.58, 10);
+            spawnHearts(state.catX, 34, 1);
+          } else {
+            spawnSparkles(lanCenterX, lanY + META.lanH * 0.55, 9);
+            spawnHearts(state.catX, 34, 2);
+          }
           updateLanternTipText();
           task.phase = 'done_celebrate';
           task.subAt = now + 680;
@@ -3287,6 +4204,17 @@
       if (startPropTask('signal_switch', now, { targetAspect: desiredSig })) return;
     }
 
+    // Priority-2 ambient event queue (quota reset celebrations & focus-break silent stretch reminder):
+    // Runs strictly AFTER right-click sleep & active player interactions, and strictly BEFORE random idle!
+    if (state.pendingEvents.length && !isPlayerActionActive() && (state.act === 'sit' || state.act === 'focus' || state.act === 'walk')) {
+      const nextEv = popNextAmbientEvent(now);
+      if (nextEv) {
+        if (nextEv.kind === 'weekly_reset' && startPropTask('weekly_reset_celebrate', now)) return;
+        if (nextEv.kind === 'five_hour_reset' && startPropTask('five_hour_reset_celebrate', now)) return;
+        if (nextEv.kind === 'focus_break_stretch' && startPropTask('focus_break_stretch', now)) return;
+      }
+    }
+
     if (state.hostMode === 'focused') {
       if (state.act !== 'stretch') {
         setAct('focus');
@@ -3474,21 +4402,43 @@
   }
 
   function updateAndDrawSteam(now, cupCenterX, isSleep, isBusy) {
+    const focusRatio = getFocusTimerRatio(Date.now());
     const isRefill = now < state.cupRefillSteamUntil;
-    const interval = isRefill ? 190 : isSleep ? 950 : isBusy ? 340 : 540;
-    if (now >= nextSteamAt) {
-      nextSteamAt = now + interval;
-      steamPuffs.push({
-        x: cupCenterX + (Math.random() - 0.5) * (isRefill ? 6 : 4),
-        y: LEDGE_LY - META.cupH + 1,
-        vx: 0,
-        vy: isRefill ? -0.0145 : isBusy ? -0.014 : -0.0095,
-        swayPhase: Math.random() * Math.PI * 2,
-        born: now,
-        life: isRefill ? 2200 : isSleep ? 1500 : 1900,
-        thick: isRefill,
-      });
+    const isCold = focusRatio === 0;
+
+    if (!isCold) {
+      let interval = isRefill ? 190 : isSleep ? 950 : isBusy ? 340 : 540;
+      let vy = isRefill ? -0.0145 : isBusy ? -0.014 : -0.0095;
+      let life = isRefill ? 2200 : isSleep ? 1500 : 1900;
+      let thick = isRefill;
+      let alphaScale = 1.0;
+
+      if (focusRatio !== null && focusRatio > 0) {
+        // Focus timer active: fresh refill (>65%) = tall dense steam; smoothly tapers down toward cold!
+        const r = focusRatio;
+        interval = isRefill ? 190 : Math.round(960 - r * 720); // 240ms at 100% -> 960ms near 0%
+        vy = -(0.0068 + r * 0.0087); // -0.0155 tall -> -0.0068 low
+        life = Math.round(1100 + r * 1150); // 2250ms -> 1100ms
+        thick = isRefill || r > 0.65;
+        alphaScale = 0.36 + r * 0.78;
+      }
+
+      if (now >= nextSteamAt) {
+        nextSteamAt = now + interval;
+        steamPuffs.push({
+          x: cupCenterX + (Math.random() - 0.5) * (thick ? 6 : 3.5),
+          y: LEDGE_LY - META.cupH + 1,
+          vx: 0,
+          vy,
+          swayPhase: Math.random() * Math.PI * 2,
+          born: now,
+          life,
+          thick,
+          alphaScale,
+        });
+      }
     }
+
     for (let i = steamPuffs.length - 1; i >= 0; i--) {
       const s = steamPuffs[i];
       const age = now - s.born;
@@ -3497,12 +4447,130 @@
       const p = age / s.life;
       const sx = s.x + (s.vx || 0) * age + Math.sin(age * 0.0042 + s.swayPhase) * (1.2 + p * 2.6);
       const sy = s.y + s.vy * age;
-      const baseA = s.thick ? 0.72 : (isSleep ? 0.24 : isBusy ? 0.64 : 0.48);
-      ctx.globalAlpha = Math.max(0, Math.sin(p * Math.PI) * baseA);
+      const baseA = (s.thick ? 0.72 : (isSleep ? 0.24 : isBusy ? 0.64 : 0.48)) * (s.alphaScale ?? 1);
+      ctx.globalAlpha = Math.max(0, Math.min(0.88, Math.sin(p * Math.PI) * baseA));
       if (p < 0.35) px(sx, sy, s.thick ? 2 : 1.5, 1.5, '#F5ECE0');
       else if (p < 0.72) { px(sx - 0.5, sy, s.thick ? 2.5 : 2, 1.5, '#EADCC8'); px(sx + 0.5, sy - 1, 1.5, 1, '#FFF5E8'); }
       else { px(sx - 1, sy, 1.5, 1, '#D8CBB8'); px(sx + 1, sy - 1, 1, 1, '#D8CBB8'); }
       ctx.globalAlpha = 1;
+    }
+  }
+
+  function updateAndDrawLanternSmoke(now, lanCenterX, lanY, active) {
+    if (active && now >= nextLanternSmokeAt) {
+      nextLanternSmokeAt = now + 420 + Math.random() * 240;
+      lanternSmokePuffs.push({
+        x: lanCenterX + (Math.random() - 0.5) * 2.2,
+        y: lanY + 3,
+        vy: -0.0082 - Math.random() * 0.0025,
+        swayPhase: Math.random() * Math.PI * 2,
+        born: now,
+        life: 1750 + Math.random() * 350,
+      });
+    }
+    for (let i = lanternSmokePuffs.length - 1; i >= 0; i--) {
+      const s = lanternSmokePuffs[i];
+      const age = now - s.born;
+      if (age < 0) continue;
+      if (age >= s.life) { lanternSmokePuffs.splice(i, 1); continue; }
+      const p = age / s.life;
+      const sx = s.x + Math.sin(age * 0.0038 + s.swayPhase) * (0.9 + p * 2.4);
+      const sy = s.y + s.vy * age;
+      ctx.globalAlpha = Math.max(0, Math.sin(p * Math.PI) * 0.46);
+      if (p < 0.45) px(sx, sy, 1.5, 1.5, '#9BA3B0');
+      else px(sx - 0.5, sy, 2, 1, '#79818E');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawEmptyJarBubble(now, cx) {
+    const bob = Math.sin(now * 0.0075) * 1.1;
+    const bx = Math.round(cx);
+    const by = Math.round(4 + bob);
+    // Crisp cream pixel thought bubble (15x11) with pixel fishbone inside + teardrop
+    px(bx - 6, by, 13, 1, '#181316');
+    px(bx - 7, by + 1, 15, 8, '#181316');
+    px(bx - 6, by + 9, 13, 1, '#181316');
+    px(bx - 6, by + 1, 13, 8, '#F6ECD8');
+    px(bx - 5, by + 1, 11, 1, '#FFF9EC');
+    // Bubble tail dots
+    px(bx - 2, by + 10, 2, 1, '#181316');
+    px(bx - 1, by + 10, 1, 1, '#F6ECD8');
+    px(bx - 3, by + 11, 1, 1, '#181316');
+    // Tiny pixel fishbone icon inside bubble (expresses "快断粮了" with zero cluttered text!)
+    px(bx - 4, by + 4, 2, 2, '#6A5B52'); // fish head skull
+    px(bx - 4, by + 4, 1, 1, '#2B211E'); // eye socket
+    px(bx - 2, by + 5, 6, 1, '#7D6E64'); // spine
+    px(bx - 1, by + 4, 1, 3, '#7D6E64'); // rib 1
+    px(bx + 1, by + 4, 1, 3, '#7D6E64'); // rib 2
+    px(bx + 4, by + 4, 1, 1, '#7D6E64'); // tail fork top
+    px(bx + 4, by + 6, 1, 1, '#7D6E64'); // tail fork bottom
+    // Delicate blue teardrop at right cheek of bubble
+    const dropOff = ((now % 1400) / 1400) * 2.5;
+    px(bx + 7, by + 2 + dropOff, 1.5, 2, '#88C4EE');
+    px(bx + 7, by + 2 + dropOff, 1, 1, '#E8F7FF');
+  }
+
+  function drawCoffeeCupGarnish(now, cupX, cupY) {
+    // Tea-bag paper tag palette tailored to Antigravity's actual model lineup:
+    // Gemini Neon / Carbon / Helium / Hydrogen / Orchestrator / Claude Opus
+    const brandColors = {
+      neon:         { main: '#66B8FF', hi: '#C7E8FF', dark: '#387EC7' },
+      carbon:       { main: '#9AA4B2', hi: '#DFE6F0', dark: '#646E7C' },
+      helium:       { main: '#F2C96B', hi: '#FFF2C2', dark: '#B58A32' },
+      hydrogen:     { main: '#58D4B8', hi: '#C2FAEC', dark: '#2E9680' },
+      orchestrator: { main: '#B084F8', hi: '#E5D2FF', dark: '#7A4FD1' },
+      claude:       { main: '#E88258', hi: '#FFD1BA', dark: '#B25430' },
+      gemini:       { main: '#7B9BFF', hi: '#C7D8FF', dark: '#4763C4' },
+      default:      { main: '#E5D5BC', hi: '#FFF8EB', dark: '#A89476' },
+    };
+
+    // 1. Model brand -> hanging colored tea-bag string & paper tag draped cleanly over right exterior rim
+    if (state.modelDetected) {
+      const pal = brandColors[state.modelBrand] || brandColors.default;
+      const sway = Math.sin(now * 0.0032) * 0.35;
+      // Twine over rim
+      px(cupX + 13, cupY + 3, 2, 1, '#E6D6BC');
+      px(cupX + 15, cupY + 4, 1, 3, '#D1BE9E');
+      // Outlined 5x6 hanging paper tag on exterior side of cup
+      const tx = cupX + 14 + sway;
+      const ty = cupY + 7;
+      px(tx, ty, 5, 6, '#181316');
+      px(tx + 1, ty + 1, 3, 4, pal.main);
+      px(tx + 1, ty + 1, 2, 1, pal.hi);
+      px(tx + 3, ty + 4, 1, 1, pal.dark);
+    }
+
+    // 2. Thinking effort tier -> external top-of-cup café garnish (whipped cream / foam / spoon / glint)
+    const eff = state.effortTier;
+    if (eff === 'xhigh' || eff === 'high') {
+      // Fluffy whipped cream dome resting above the porcelain rim
+      px(cupX + 5, cupY - 1, 9, 3, '#181316');
+      px(cupX + 7, cupY - 3, 5, 2, '#181316');
+      px(cupX + 6, cupY, 7, 2, '#EDE0CC');
+      px(cupX + 6, cupY - 1, 7, 1, '#FFF8EE');
+      px(cupX + 8, cupY - 2, 3, 2, '#FFFDF7');
+      if (eff === 'xhigh') {
+        px(cupX + 9, cupY - 3, 1, 1, '#FFFDF7');
+      }
+      // Angled mini café spoon sticking out the left rim (golden for xhigh, warm brass/silver for high)
+      const spHi = eff === 'xhigh' ? '#FFE89A' : '#E6DFD2';
+      const spMid = eff === 'xhigh' ? '#E4B24E' : '#B5ADA0';
+      px(cupX + 2, cupY - 4, 2, 2, '#181316');
+      px(cupX + 3, cupY - 3, 2, 2, '#181316');
+      px(cupX + 4, cupY - 2, 2, 2, '#181316');
+      px(cupX + 2, cupY - 3, 1, 1, spHi);
+      px(cupX + 3, cupY - 2, 1, 1, spHi);
+      px(cupX + 4, cupY - 1, 1, 1, spMid);
+      // Extra subtle sparkle glint above whipped cream on xhigh tier
+      if (eff === 'xhigh' && Math.sin(now * 0.008) > -0.15) {
+        px(cupX + 12, cupY - 4, 1, 1, '#FFE88C');
+      }
+    } else if (eff === 'medium') {
+      // Subtle warm latte micro-foam rim cap
+      px(cupX + 6, cupY, 7, 2, '#181316');
+      px(cupX + 7, cupY, 5, 1, '#FFF6E8');
+      px(cupX + 8, cupY + 1, 3, 1, '#E6D6BE');
     }
   }
 
@@ -3637,6 +4705,8 @@
         px(x, y, 1.5, 1.5, p.color || '#DFB67E');
       } else if (p.kind === 'spark') {
         px(x, y, 1.5, 1.5, '#FFF2A6');
+      } else if (p.kind === 'ember') {
+        px(x, y, 1.5, 1.5, p.color || '#FF8A3D');
       } else if (p.kind === 'dust') {
         px(x, y, 2, 2, '#C8BCA8');
       } else if (p.kind === 'sigh') {
@@ -3748,6 +4818,132 @@
     '..KLLMMMMDDDK..',
     '..KKKKKKKKKKK..',
   ];
+
+  function getJarSpriteKey(jarOpen, displayTier) {
+    const base = jarOpen ? 'jar_open' : 'jar_closed';
+    if (displayTier >= 4) return base;
+    const tiered = `${base}_${Math.max(0, Math.min(3, displayTier))}`;
+    return SPRITE_URIS[tiered] ? tiered : base;
+  }
+
+  function drawTreatJar(now) {
+    if (!jarVisible) return;
+    const jarY = LEDGE_LY - META.jarH + 2;
+    const isEmpty = isWeeklyJarEmpty();
+    const jarOpen = !isEmpty && Boolean(state.jarHovered || state.drag);
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (now < state.jarHardShakeUntil) {
+      shakeX = Math.sin(now * 0.085) * 2.4;
+      shakeY = -Math.abs(Math.sin(now * 0.042)) * 1.4;
+    } else if (now < state.jarShakeUntil) {
+      shakeX = Math.sin(now * 0.065) * 1.2;
+    }
+
+    let displayTier = state.weeklyTier;
+    let refillPulse = 0;
+    if (state.jarRefillAnim) {
+      const a = state.jarRefillAnim;
+      const p = Math.min(1, Math.max(0, (now - a.startAt) / Math.max(1, a.durMs)));
+      if (!a.effectsOnly) {
+        displayTier = Math.min(4, Math.max(0, Math.floor(a.fromLevel + (a.toLevel - a.fromLevel) * p + 0.001)));
+      } else {
+        displayTier = 4;
+      }
+      refillPulse = Math.sin(p * Math.PI);
+      if (p >= 1) state.jarRefillAnim = null;
+    }
+
+    if (refillPulse > 0.02) {
+      drawRadialGlow(
+        jarX + META.jarW * 0.5 + shakeX,
+        jarY + META.jarH * 0.5 + shakeY,
+        22 + refillPulse * 8,
+        `rgba(255, 232, 148, ${(0.58 * refillPulse).toFixed(3)})`,
+        `rgba(235, 178, 72, ${(0.24 * refillPulse).toFixed(3)})`
+      );
+    } else if (jarOpen) {
+      drawRadialGlow(jarX + META.jarW * 0.45, jarY + META.jarH * 0.55, 19, 'rgba(255, 224, 134, 0.38)', 'rgba(232, 168, 68, 0.14)');
+    }
+
+    drawSprite(getJarSpriteKey(jarOpen, displayTier), jarX + shakeX, jarY + shakeY);
+  }
+
+  function drawOilLantern(now, isSleep, isAlert, nf) {
+    const { lanX, lanY, lanCenterX } = getLanternPos();
+    const lanWobbleX = now < state.lanternWobbleUntil ? Math.sin(now * 0.05) * 1.1 : 0;
+    const tier = state.fiveHourTier; // 3: 70-100%, 2: 30-69%, 1: 10-29%, 0: <10%
+    const isOff = state.lanternOff;
+
+    const resetFlash = now < state.lanternResetFlashUntil
+      ? Math.sin(Math.min(1, Math.max(0, (state.lanternResetFlashUntil - now) / 1150)) * Math.PI)
+      : 0;
+
+    const tierGlowMul = tier === 3 ? 1.0 : tier === 2 ? 0.68 : tier === 1 ? 0.38 : 0.16;
+    const tierRadiusMul = tier === 3 ? 1.0 : tier === 2 ? 0.76 : tier === 1 ? 0.52 : 0.34;
+    const dimJitter = tier === 1 ? (Math.sin(now * 0.028) * 0.14 + Math.sin(now * 0.061) * 0.07) : 0;
+    const emberPulse = tier === 0 ? (0.65 + 0.35 * Math.sin(now * 0.008)) : 1.0;
+
+    const flicker = isOff
+      ? Math.sin(now * 0.009) * 0.02
+      : (Math.sin(now * 0.0062) * 0.08 + Math.sin(now * 0.0137) * 0.04) * (0.65 + 0.35 * nf);
+    const dayNightR = 16 + 9 * nf;
+    const baseR = isAlert ? (dayNightR + 5) + Math.sin(now * 0.009) * 3.0 : dayNightR + flicker * 8;
+    const glowR = isOff ? 9.5 : Math.max(8, baseR * tierRadiusMul + resetFlash * 14);
+    const glowA = isOff
+      ? Math.max(0.05, state.glowAlpha + flicker)
+      : Math.max(0.06, (state.glowAlpha + flicker + dimJitter) * tierGlowMul * emberPulse + resetFlash * 0.45);
+
+    const innerColor = isOff
+      ? `rgba(255, 146, 62, ${(glowA * 1.6).toFixed(3)})`
+      : tier <= 1
+        ? `rgba(255, 134, 58, ${(Math.min(0.85, glowA * 1.15)).toFixed(3)})`
+        : `rgba(255, 224, 126, ${(Math.min(0.95, glowA * 0.78)).toFixed(3)})`;
+    const midColor = isOff
+      ? 'rgba(200, 84, 34, 0.08)'
+      : tier <= 1
+        ? `rgba(214, 74, 32, ${(Math.min(0.45, glowA * 0.46)).toFixed(3)})`
+        : `rgba(232, 160, 58, ${(Math.min(0.55, glowA * 0.32)).toFixed(3)})`;
+
+    drawRadialGlow(lanCenterX + lanWobbleX, lanY + META.lanH * 0.60, glowR, innerColor, midColor);
+
+    if (isOff) {
+      drawSprite('lantern_off', lanX + lanWobbleX, lanY);
+      updateAndDrawLanternSmoke(now, lanCenterX + lanWobbleX, lanY, false);
+    } else if (tier >= 2) {
+      drawSprite(`lantern_${Math.floor(state.lanternPhase) % 6}`, lanX + lanWobbleX, lanY);
+      if (tier === 2) {
+        // Slightly mellowed flame core for 30-69% medium tier
+        ctx.globalAlpha = 0.24;
+        px(lanX + lanWobbleX + 7, lanY + 18, 5, 7, '#6B3A18');
+        ctx.globalAlpha = 1;
+      }
+      updateAndDrawLanternSmoke(now, lanCenterX + lanWobbleX, lanY, false);
+    } else if (tier === 1) {
+      // 10-29%: dim flickering orange-red small flame inside lantern chamber
+      drawSprite('lantern_off', lanX + lanWobbleX, lanY);
+      const flH = Math.sin(now * 0.025) > -0.2 ? 4 : 3;
+      const fx = lanX + lanWobbleX + 8;
+      const fy = lanY + 24 - flH;
+      px(fx, fy + 1, 3, flH - 1, '#D94B24');
+      px(fx + 1, fy, 1, flH, '#FF8A38');
+      if (flH >= 4) px(fx + 1, fy + 2, 1, 1, '#FFE084');
+      updateAndDrawLanternSmoke(now, lanCenterX + lanWobbleX, lanY, false);
+    } else {
+      // <10%: weak glowing ember + thin grey smoke wisp rising from top!
+      drawSprite('lantern_off', lanX + lanWobbleX, lanY);
+      const ex = lanX + lanWobbleX + 8.5;
+      const ey = lanY + 23;
+      ctx.globalAlpha = 0.65 + 0.35 * emberPulse;
+      px(ex, ey, 2, 2, '#D94222');
+      px(ex + 0.5, ey, 1, 1, '#FFA44A');
+      ctx.globalAlpha = 1;
+      updateAndDrawLanternSmoke(now, lanCenterX + lanWobbleX, lanY, true);
+    }
+
+    return { lanCenterX, lanLight: isOff ? 0.0 : Math.min(1, state.glowAlpha) * tierGlowMul * (0.55 + 0.45 * nf) };
+  }
 
   function ensureSignalPostCache() {
     if (signalCache.ready) return true;
@@ -3929,6 +5125,14 @@
       const el = state.propTask ? Math.max(0, now - state.propTask.subAt) : 0;
       const wKey = (Math.floor(el / 780) % 2 === 0) ? 'warm_0' : 'warm_1';
       drawSpriteOn(tCtx, wKey, ox, oy, 1, flip, fcx);
+    } else if (state.act === 'prop_jar_sad') {
+      // Empty jar (<5% weekly quota): dedicated torso-locked sad expression (droopy ears, teary eyes, frown) gently pawing empty glass!
+      const el = state.propTask ? Math.max(0, now - state.propTask.subAt) : 0;
+      const useFrame1 = (Math.floor(el / 620) % 2 === 1);
+      const jKey = useFrame1
+        ? (SPRITE_URIS.jar_sad_1 ? 'jar_sad_1' : 'bat_2')
+        : (SPRITE_URIS.jar_sad_0 ? 'jar_sad_0' : 'bat_0');
+      drawSpriteOn(tCtx, jKey, ox, oy, 1, flip, fcx);
     } else if (state.act === 'hunt_crouch') {
       drawSpriteOn(tCtx, 'hunt_crouch', ox, oy + Math.sin(now * 0.0075) * 0.5, 1, flip, fcx);
     } else if (state.act === 'hunt_wiggle') {
@@ -4054,6 +5258,8 @@
       drawConfusedQuestion(now, state.catX + state.facing * 6);
     } else if (state.propTask?.kind === 'signal_switch' && state.propTask.phase === 'notice') {
       drawAlertExclamation(now, state.catX + state.facing * 4, state.propTask.targetAspect);
+    } else if (state.act === 'prop_jar_sad') {
+      drawEmptyJarBubble(now, state.catX + state.facing * 4);
     }
   }
 
@@ -4061,8 +5267,9 @@
     const hasLiveFx = Boolean(
       state.hovered || state.jarHovered || state.lanternHovered || state.cupHovered || state.signalHovered
       || state.drag || state.lure.active || state.treat || state.propTask
-      || particles.length > 0 || state.speedLines.length > 0
+      || state.jarRefillAnim || particles.length > 0 || state.speedLines.length > 0
       || now < state.lanternWobbleUntil || now < state.cupJiggleUntil
+      || now < state.jarShakeUntil || now < state.jarHardShakeUntil || now < state.lanternResetFlashUntil
       || Math.abs(state.scaleX - 1) > 0.008 || Math.abs(state.scaleY - 1) > 0.008
     );
     if (hasLiveFx) return 0; // Full 60fps during any interaction/particles/spring
@@ -4092,6 +5299,7 @@
     const targetNight = isNightNow() ? 1.0 : 0.0;
     state.nightFactor += (targetNight - state.nightFactor) * Math.min(1, dt * 0.004);
 
+    stepFocusTimer(now);
     stepCatBrain(now, dt);
 
     const stiffness = 180;
@@ -4153,38 +5361,15 @@
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
     ctx.imageSmoothingEnabled = false;
 
-    if (jarVisible) {
-      const jarY = LEDGE_LY - META.jarH + 2;
-      const jarOpen = Boolean(state.jarHovered || state.drag);
-      if (jarOpen) {
-        drawRadialGlow(jarX + META.jarW * 0.45, jarY + META.jarH * 0.55, 19, 'rgba(255, 224, 134, 0.38)', 'rgba(232, 168, 68, 0.14)');
-      }
-      drawSprite(jarOpen ? 'jar_open' : 'jar_closed', jarX, jarY);
-    }
-
+    drawTreatJar(now);
     drawRailwaySignalPost(now, isSleep);
 
-    const { lanX, lanY, lanCenterX } = getLanternPos();
+    const { lanCenterX, lanLight } = drawOilLantern(now, isSleep, isAlert, nf);
     const { cupX, cupY, cupCenterX } = getCupPos();
-    const lanWobbleX = now < state.lanternWobbleUntil ? Math.sin(now * 0.05) * 1.1 : 0;
     const cupJiggleY = now < state.cupJiggleUntil ? -Math.abs(Math.sin(now * 0.035)) * 1.2 : 0;
 
-    const flicker = state.lanternOff
-      ? Math.sin(now * 0.009) * 0.02
-      : (Math.sin(now * 0.0062) * 0.08 + Math.sin(now * 0.0137) * 0.04) * (0.65 + 0.35 * nf);
-    const dayNightR = 16 + 9 * nf;
-    const glowR = state.lanternOff ? 9.5 : (isAlert ? (dayNightR + 5) + Math.sin(now * 0.009) * 3.0 : dayNightR + flicker * 8);
-    const glowA = Math.max(0.05, state.glowAlpha + flicker);
-    drawRadialGlow(
-      lanCenterX + lanWobbleX,
-      lanY + META.lanH * 0.60,
-      glowR,
-      state.lanternOff ? `rgba(255, 146, 62, ${(glowA * 1.8).toFixed(3)})` : `rgba(255, 224, 126, ${(glowA * 0.72).toFixed(3)})`,
-      state.lanternOff ? 'rgba(200, 84, 34, 0.08)' : `rgba(232, 160, 58, ${(glowA * 0.30).toFixed(3)})`
-    );
-    drawSprite(state.lanternOff ? 'lantern_off' : `lantern_${Math.floor(state.lanternPhase) % 6}`, lanX + lanWobbleX, lanY);
-
     drawSprite('cup', cupX, cupY + cupJiggleY);
+    drawCoffeeCupGarnish(now, cupX, cupY + cupJiggleY);
     updateAndDrawSteam(now, cupCenterX, isSleep, isBusy);
 
     const showCtxWarn = !isSleep && (state.displayedSignalAspect === 'amber' || state.displayedSignalAspect === 'red');
@@ -4196,7 +5381,6 @@
     // Subtle directional cast shadow away from the oil lantern right on the composer border!
     const airLift = state.act === 'hunt_pounce' ? state.hunt.pounceAirY : 0;
     const dLan = state.catX - lanCenterX;
-    const lanLight = state.lanternOff ? 0.0 : Math.min(1, state.glowAlpha) * (0.55 + 0.45 * nf);
     const shadowProx = Math.max(0, 1 - Math.abs(dLan) / 145) * lanLight;
     if (shadowProx > 0.06 && airLift < 16) {
       const shDir = dLan >= 0 ? 1 : -1;
@@ -4229,11 +5413,34 @@
     drawParticles(now);
   }
 
+  function pauseForVisibility() {
+    state.pausedByVisibility = true;
+    if (rafId) { W.cancelAnimationFrame(rafId); rafId = 0; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = 0; }
+  }
+
+  function resumeFromVisibility() {
+    if (destroyed) return;
+    state.pausedByVisibility = false;
+    state.lastTime = performance.now();
+    state.lastRenderAt = 0;
+    pollHostState();
+    if (!pollTimer) pollTimer = setInterval(pollHostState, 350);
+    if (!rafId) rafId = W.requestAnimationFrame(tick);
+  }
+
+  function handleVisibilityChange() {
+    if (destroyed) return;
+    if (D.hidden) pauseForVisibility();
+    else resumeFromVisibility();
+  }
+
   function destroy() {
     destroyed = true;
     if (rafId) { W.cancelAnimationFrame(rafId); rafId = 0; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = 0; }
     if (leftClickTimer) { clearTimeout(leftClickTimer); leftClickTimer = 0; }
+    try { D.removeEventListener?.('visibilitychange', handleVisibilityChange); } catch {}
     try { W.removeEventListener(USE_POINTER ? 'pointerdown' : 'mousedown', handleWindowPointerDownCapture, true); } catch {}
     try { W.removeEventListener(USE_POINTER ? 'pointerup' : 'mouseup', handleWindowMouseUpCapture, true); } catch {}
     try { W.removeEventListener('click', handleWindowClickCapture, true); } catch {}
@@ -4248,7 +5455,9 @@
     audioCtx = null;
     particles.length = 0;
     steamPuffs.length = 0;
+    lanternSmokePuffs.length = 0;
     state.speedLines.length = 0;
+    state.pendingEvents.length = 0;
     try { stageEl?.remove(); } catch {}
     try { overlayEl?.remove(); } catch {}
     detachAnchor();
@@ -4279,6 +5488,33 @@
       contextPct: state.contextPct,
       contextDetected: state.contextDetected,
       contextSource: state.contextSource,
+      fiveHourPct: state.fiveHourPct,
+      fiveHourResetAt: state.fiveHourResetAt,
+      fiveHourEtaMs: state.fiveHourEtaMs,
+      fiveHourDetected: state.fiveHourDetected,
+      fiveHourTier: state.fiveHourTier,
+      weeklyPct: state.weeklyPct,
+      weeklyResetAt: state.weeklyResetAt,
+      weeklyEtaMs: state.weeklyEtaMs,
+      weeklyDetected: state.weeklyDetected,
+      weeklyTier: state.weeklyTier,
+      weeklyJarEmpty: isWeeklyJarEmpty(),
+      jarTierSpritesReady: Boolean(SPRITE_URIS.jar_closed_0 && SPRITE_URIS.jar_open_0),
+      jarSpriteKey: getJarSpriteKey(false, state.weeklyTier),
+      jarRefillActive: Boolean(state.jarRefillAnim),
+      lanternSmokeCount: lanternSmokePuffs.length,
+      lanternResetFlashActive: performance.now() < state.lanternResetFlashUntil,
+      quotaGroup: state.quotaGroup,
+      modelName: state.modelName,
+      modelBrand: state.modelBrand,
+      effortTier: state.effortTier,
+      modelDetected: state.modelDetected,
+      focusTimerActive: state.focusTimer.active,
+      focusTimerEnded: state.focusTimer.ended,
+      focusTimerRatio: getFocusTimerRatio(Date.now()),
+      steamCount: steamPuffs.length,
+      pendingEventCount: state.pendingEvents.length,
+      pausedByVisibility: state.pausedByVisibility,
       pretendSleep,
       sleepApproaching: state.sleepApproaching,
       lanternOff: state.lanternOff,
@@ -4346,9 +5582,14 @@
   W.addEventListener('contextmenu', handleWindowContextMenuCapture, true);
   W.addEventListener('keydown', handleWindowKeyDown);
   W.addEventListener('storage', handleWindowStorage);
-  pollHostState();
-  pollTimer = setInterval(pollHostState, 350);
-  rafId = W.requestAnimationFrame(tick);
+  D.addEventListener?.('visibilitychange', handleVisibilityChange);
+  if (D.hidden) {
+    pauseForVisibility();
+  } else {
+    pollHostState();
+    pollTimer = setInterval(pollHostState, 350);
+    rafId = W.requestAnimationFrame(tick);
+  }
 
   return { ok: true, status: 'mounted', version: VERSION, codeHash: CODE_HASH };
 })(typeof window !== 'undefined' ? window : globalThis);
