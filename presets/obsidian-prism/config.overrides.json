@@ -1,0 +1,9 @@
+{
+  "palette": "host",
+  "themeOverride": "dark",
+  "mascot": "off",
+  "features": {
+    "mascot": true,
+    "wallpaper": true
+  }
+}

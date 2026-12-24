@@ -1,17 +1,27 @@
 ﻿<#
 .SYNOPSIS
-  一键安装「深夜车站咖啡馆」主题 + 黑猫站长桌宠双插件到 Antigravity 全局插件目录。
+  一键安装「深夜车站咖啡馆」主题 + 黑猫站长桌宠双插件 + Obsidian Prism 壁纸与视觉预设到 Antigravity 全局配置目录。
 .PARAMETER Full
   携带 -Full 时，连同黑猫插件的源码脚本（scripts/）与原画素材（assets/source_sheets/）一并安装，便于在新设备二次开发。
   默认仅安装精简运行版（约 850 KB）。
+.PARAMETER SkipPrism
+  携带 -SkipPrism 时，跳过写入 Obsidian Prism 壁纸与视觉预设。
+.PARAMETER TargetConfigDir
+  可选，指定目标 .gemini\config 目录（默认 %USERPROFILE%\.gemini\config，主要用于本地沙盒验证）。
 #>
 param(
-  [switch]$Full
+  [switch]$Full,
+  [switch]$SkipPrism,
+  [string]$TargetConfigDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$TargetPlugins = Join-Path $env:USERPROFILE '.gemini\config\plugins'
+if ([string]::IsNullOrWhiteSpace($TargetConfigDir)) {
+  $TargetConfigDir = Join-Path $env:USERPROFILE '.gemini\config'
+}
+$TargetPlugins = Join-Path $TargetConfigDir 'plugins'
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 New-Item -ItemType Directory -Force -Path $TargetPlugins | Out-Null
 
@@ -20,7 +30,7 @@ $ThemeSrc = Join-Path $RepoRoot 'plugins\station-cafe'
 $ThemeDst = Join-Path $TargetPlugins 'station-cafe'
 if (Test-Path $ThemeDst) { Remove-Item -Recurse -Force $ThemeDst }
 Copy-Item -Path $ThemeSrc -Destination $ThemeDst -Recurse -Force
-Write-Host "[1/2] 已安装主题插件 -> $ThemeDst"
+Write-Host "[1/3] 已安装主题插件 -> $ThemeDst"
 
 # 2. 安装黑猫桌宠插件 station-cafe-cat
 $CatSrc = Join-Path $RepoRoot 'plugins\station-cafe-cat'
@@ -29,7 +39,7 @@ if (Test-Path $CatDst) { Remove-Item -Recurse -Force $CatDst }
 
 if ($Full) {
   Copy-Item -Path $CatSrc -Destination $CatDst -Recurse -Force
-  Write-Host "[2/2] 已安装黑猫桌宠插件（完整开发版） -> $CatDst"
+  Write-Host "[2/3] 已安装黑猫桌宠插件（完整开发版） -> $CatDst"
 } else {
   $runtimeFiles = @(
     'plugin.json',
@@ -46,7 +56,77 @@ if ($Full) {
     New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
     Copy-Item -Path $srcFile -Destination $dstFile -Force
   }
-  Write-Host "[2/2] 已安装黑猫桌宠插件（精简运行版） -> $CatDst"
+  Write-Host "[2/3] 已安装黑猫桌宠插件（精简运行版） -> $CatDst"
+}
+
+# 3. 还原 Obsidian Prism 壁纸与视觉预设（自动绑定到本机安装好的 station-cafe.jpg 绝对路径）
+$PrismApplied = $false
+$PrismInstalled = $false
+if (-not $SkipPrism) {
+  $PresetDir = Join-Path $RepoRoot 'presets\obsidian-prism'
+  $WpTemplate = Join-Path $PresetDir 'wallpaper.template.json'
+  $CfgOverrides = Join-Path $PresetDir 'config.overrides.json'
+  $InstalledWallpaper = [System.IO.Path]::GetFullPath((Join-Path $ThemeDst 'assets\station-cafe.jpg'))
+
+  if (Test-Path $WpTemplate) {
+    $TargetWp = Join-Path $TargetConfigDir 'obsidian-prism-wallpaper.json'
+    if (Test-Path $TargetWp) {
+      Copy-Item -Path $TargetWp -Destination "$TargetWp.bak" -Force
+    }
+    $rawWp = [System.IO.File]::ReadAllText($WpTemplate, $Utf8NoBom)
+    # 使用 JSON 转义后的绝对路径替换占位符（兼容任意盘符/用户名）
+    $escapedPath = ($InstalledWallpaper | ConvertTo-Json).Trim('"')
+    $renderedWp = $rawWp.Replace('{{WALLPAPER_PATH}}', $escapedPath)
+    [System.IO.File]::WriteAllText($TargetWp, $renderedWp, $Utf8NoBom)
+    $PrismApplied = $true
+    Write-Host "[3/3] 已还原 Obsidian Prism 壁纸配置 -> $TargetWp"
+    Write-Host "      壁纸路径已自动绑定 -> $InstalledWallpaper"
+  }
+
+  $PrismDir = Join-Path $TargetPlugins 'obsidian-prism'
+  if ((Test-Path $PrismDir) -and (Test-Path $CfgOverrides)) {
+    $PrismInstalled = $true
+    $PrismCfgPath = Join-Path $PrismDir 'config.json'
+    $PrismBasePath = if (Test-Path $PrismCfgPath) { $PrismCfgPath } else { Join-Path $PrismDir 'config.example.json' }
+    if (Test-Path $PrismCfgPath) {
+      Copy-Item -Path $PrismCfgPath -Destination "$PrismCfgPath.bak" -Force
+    }
+    $nodeCmdForMerge = Get-Command node -ErrorAction SilentlyContinue
+    if ($nodeCmdForMerge) {
+      $mergeScript = @'
+const fs = require('fs');
+const [basePath, overPath, outPath] = process.argv.slice(1);
+const base = basePath && fs.existsSync(basePath) ? JSON.parse(fs.readFileSync(basePath, 'utf8')) : {};
+const over = JSON.parse(fs.readFileSync(overPath, 'utf8'));
+for (const [k, v] of Object.entries(over)) {
+  if (v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) {
+    base[k] = { ...base[k], ...v };
+  } else {
+    base[k] = v;
+  }
+}
+fs.writeFileSync(outPath, JSON.stringify(base, null, 2) + '\n', 'utf8');
+'@
+      & $nodeCmdForMerge.Source -e $mergeScript $PrismBasePath $CfgOverrides $PrismCfgPath
+      if ($LASTEXITCODE -ne 0) { throw "合并 Obsidian Prism config.json 失败 (exit=$LASTEXITCODE)" }
+    } else {
+      $baseObj = if ($PrismBasePath -and (Test-Path $PrismBasePath)) {
+        Get-Content -Raw -Encoding UTF8 $PrismBasePath | ConvertFrom-Json
+      } else {
+        New-Object PSObject
+      }
+      $overObj = Get-Content -Raw -Encoding UTF8 $CfgOverrides | ConvertFrom-Json
+      foreach ($prop in $overObj.PSObject.Properties) {
+        $baseObj | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+      }
+      [System.IO.File]::WriteAllText($PrismCfgPath, (($baseObj | ConvertTo-Json -Depth 10) + "`n"), $Utf8NoBom)
+    }
+    Write-Host "      已合并 Obsidian Prism 视觉配置（palette=host / themeOverride=dark / mascot=off） -> $PrismCfgPath"
+  } elseif ($PrismApplied) {
+    Write-Host "      提示：当前尚未安装 Obsidian Prism 插件。请先通过 AGY Market 或 https://github.com/RMvdesi/obsidian-prism 安装它，再重新运行本脚本即可自动同步其视觉选项。" -ForegroundColor Yellow
+  }
+} else {
+  Write-Host "[3/3] 已跳过 Obsidian Prism 预设（-SkipPrism）"
 }
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
@@ -55,7 +135,10 @@ if (-not $nodeCmd) {
 }
 
 Write-Host ''
-Write-Host '安装完成！接下来请按以下 3 步启用：' -ForegroundColor Green
+Write-Host '安装完成！接下来请按以下步骤启用：' -ForegroundColor Green
 Write-Host '  1. 完全重启 Antigravity 客户端'
-Write-Host '  2. 打开 Customizations / Plugins 页面，启用 station-cafe 与 station-cafe-cat'
-Write-Host '  3. 在主题设置中切换为「深夜车站咖啡馆」（如需信号灯上下文联动，可同时安装 agy-beautify）'
+Write-Host '  2. 打开 Customizations / Plugins 页面，启用 station-cafe、station-cafe-cat 与 obsidian-prism'
+Write-Host '  3. 在主题设置中切换为「深夜车站咖啡馆」'
+if ((-not $SkipPrism) -and (-not $PrismInstalled)) {
+  Write-Host '  4. 安装 Obsidian Prism 后，再运行一次本脚本，自动应用 palette=host / 深色锁定 / 关闭自带螃蟹桌宠' -ForegroundColor Yellow
+}

@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "schemaVersion": 2,
+  "singleSlotMigrated": true,
+  "enabled": true,
+  "preWallpaperTheme": "",
+  "syncLightDarkSlot": false,
+  "adaptiveTint": false,
+  "pauseOnBlur": true,
+  "peekHotkey": "Alt+Shift+P",
+  "mediaPath": "{{WALLPAPER_PATH}}",
+  "path": "{{WALLPAPER_PATH}}",
+  "mediaType": "image",
+  "fit": "cover",
+  "opacity": 0.36,
+  "blurPx": 0,
+  "dimOverlay": 0.5,
+  "convOverlay": null,
+  "steam": {
+    "authorizedRoot": "",
+    "filter": "all"
+  },
+  "library": {
+    "recent": [
+      {
+        "id": "loc_07d7b1685866d030",
+        "path": "{{WALLPAPER_PATH}}",
+        "kind": "image",
+        "name": "station-cafe.jpg",
+        "addedAt": 1797786386932
+      }
+    ],
+    "favorites": []
+  },
+  "slots": {
+    "dark": {
+      "source": {
+        "kind": "local",
+        "builtinId": "obsidian-caustics",
+        "path": "{{WALLPAPER_PATH}}",
+        "steamId": ""
+      },
+      "mediaType": "image",
+      "stage": "island",
+      "directorMood": "auto",
+      "fit": "cover",
+      "preset": "custom",
+      "vibe": "static",
+      "exposure": 0.36,
+      "blurPx": 0,
+      "scale": 1,
+      "sat": 1,
+      "focalX": 0.5,
+      "focalY": 0.42,
+      "advanced": {
+        "wcagLock": true,
+        "mascotResonance": true,
+        "focalMode": "auto",
+        "depthSandwich": "auto",
+        "filmGrain": false,
+        "zonalReadingMask": 0.94,
+        "zonalSidebarTrans": 0.72,
+        "oklchTintStrength": 0,
+        "selectedSwatchIndex": 0,
+        "surfaceCohesion": 0.75,
+        "brandResonance": false,
+        "ambilight": false,
+        "galleryCurtain": true,
+        "focusSink": true,
+        "homePlaque": true,
+        "bottomAura": false
+      }
+    },
+    "light": {
+      "source": {
+        "kind": "builtin",
+        "builtinId": "daylight-blinds",
+        "path": "",
+        "steamId": ""
+      },
+      "stage": "melt",
+      "directorMood": "auto",
+      "fit": "cover",
+      "preset": "balanced",
+      "vibe": "ambient",
+      "exposure": 0.3,
+      "blurPx": 0,
+      "scale": 1,
+      "sat": 1,
+      "focalX": 0.5,
+      "focalY": 0.42,
+      "advanced": {
+        "wcagLock": true,
+        "mascotResonance": true,
+        "focalMode": "auto",
+        "depthSandwich": "auto",
+        "filmGrain": true,
+        "zonalReadingMask": 0.88,
+        "zonalSidebarTrans": 0.62,
+        "oklchTintStrength": 0.08,
+        "selectedSwatchIndex": 0,
+        "surfaceCohesion": 0.75,
+        "brandResonance": true,
+        "ambilight": true,
+        "galleryCurtain": true,
+        "focusSink": true,
+        "homePlaque": true,
+        "bottomAura": true
+      }
+    }
+  },
+  "mediaRecipes": {},
+  "mediaPresets": {}
+}

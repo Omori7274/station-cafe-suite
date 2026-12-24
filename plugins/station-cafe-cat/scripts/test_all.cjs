@@ -10,7 +10,7 @@ const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'assets', 'sprites_v11', 'master_v11_
 const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 
 const pluginJson = JSON.parse(fs.readFileSync(PLUGIN_JSON_PATH, 'utf8'));
-assert.strictEqual(pluginJson.version, '12.2.0', 'plugin.json synced to 12.2.0');
+assert.strictEqual(pluginJson.version, '12.3.0', 'plugin.json synced to 12.3.0');
 assert.ok(!pluginJson.description.includes('空杯塔'), 'plugin.json no longer mentions removed empty mug stack');
 
 const rawCode = fs.readFileSync(WIDGET_PATH, 'utf8').replace('__SCC_CODE_HASH__', 'test-v12-hash');
@@ -220,8 +220,8 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 vm.runInNewContext(rawCode, sandbox);
 const api = sandbox.__stationCafeCat;
-assert.ok(api && api.isAlive(), 'v12.2 mounted cleanly');
-assert.strictEqual(api.version, '12.2.0', 'version is 12.2.0');
+assert.ok(api && api.isAlive(), 'v12.3 mounted cleanly');
+assert.strictEqual(api.version, '12.3.0', 'version is 12.3.0');
 assert.strictEqual(api.getState().pointerMode, 'pointer', 'Uses PointerEvent only when available (no duplicate mouse listeners)');
 assert.strictEqual((winBubble.mousemove || []).length, 0, 'Zero duplicate mousemove listeners when PointerEvent exists');
 assert.strictEqual((winBubble.pointermove || []).length, 1, 'Exactly one pointermove listener');
@@ -296,21 +296,30 @@ stepMs(500, 50);
 assert.strictEqual(api.getState().renderedFrames, prevR, 'D.hidden skips rendering & polling');
 doc.hidden = false;
 
-// ---- TEST 3: Attach beautify dock -> initial mount aligns silently (78% -> amber with NO redundant sprint), then 92% -> cat alerts & pats RED! ----
-const beautifyDock = new MockElement('div', { id: 'agy-beautify-sidebar-dock' });
-const beautifyShadow = new MockElement('div');
-const pctEl = new MockElement('span', { id: 'dkPctVal', textContent: '78%' });
-beautifyShadow.appendChild(pctEl);
-beautifyDock.shadowRoot = beautifyShadow;
-doc.body.appendChild(beautifyDock);
+// ---- TEST 3: Attach Obsidian Prism pulse bar -> ignores '—' placeholder, aligns silently on first real pct (78% -> amber), then live 40%/72%/92% cat-pat switches! ----
+const prismBar = new MockElement('div', { id: 'ag-prism-pulse-bar', 'data-ag-prism-pulse-bar': 'true' });
+const prismShadow = new MockElement('div');
+const prismPctEl = new MockElement('span', { id: 'context-percent', textContent: '—' });
+const prismRateEl = new MockElement('span', { id: 'latest-rate', textContent: '63.5 tok/s' });
+prismShadow.appendChild(prismPctEl);
+prismShadow.appendChild(prismRateEl);
+prismBar.shadowRoot = prismShadow;
+convView.appendChild(prismBar);
+stepMs(450, 25);
+assert.strictEqual(api.getState().contextDetected, false, 'Obsidian Prism em-dash placeholder does NOT falsely trigger contextDetected');
+assert.strictEqual(api.getState().tokPerSec, 63.5, 'Reads tok/s from Obsidian Prism #latest-rate');
+
+// First real percentage arrives from Obsidian Prism -> silently aligns to amber on initial load!
+prismPctEl.textContent = '78%';
 stepMs(500, 25);
-assert.strictEqual(api.getState().contextDetected, true, 'Detects beautify dock dynamically');
+assert.strictEqual(api.getState().contextDetected, true, 'Detects Obsidian Prism pulse bar dynamically');
+assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Reports contextSource=obsidian-prism');
 assert.strictEqual(api.getState().signalInitialized, true, 'Initial mount aligns signal state');
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Initial 78% aligns silently to amber on mount');
 assert.strictEqual(api.getState().propTaskKind, null, 'No redundant mount-time sprint on initial load!');
 
 // Now drop to 40% (< 70%) -> cat alerts (!), sprints over, and pats lamp to GREEN!
-pctEl.textContent = '40%';
+prismPctEl.textContent = '40%';
 stepMs(420, 25);
 assert.strictEqual(api.getState().desiredSignalAspect, 'green', 'Desired green at 40%');
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber until cat physically pats it!');
@@ -329,7 +338,7 @@ assert.strictEqual(signalPatRots, 0, 'Zero whole-body rotation while patting sig
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Signal lamp switched to GREEN on paw tap!');
 
 // Jump to 72% (>= 70%) -> cat alerts (!) and pats lamp to AMBER!
-pctEl.textContent = '72%';
+prismPctEl.textContent = '72%';
 stepMs(420, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Lamp stays green before cat pat!');
 for (let i = 0; i < 160; i++) {
@@ -339,7 +348,7 @@ for (let i = 0; i < 160; i++) {
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Signal lamp switched to AMBER upon cat paw tap!');
 
 // Jump to 92% (>= 90%) -> cat alerts (!) and pats lamp to RED!
-pctEl.textContent = '92%';
+prismPctEl.textContent = '92%';
 stepMs(420, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber until cat pats it to red!');
 for (let i = 0; i < 160; i++) {
@@ -348,14 +357,46 @@ for (let i = 0; i < 160; i++) {
 }
 assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Signal lamp switched to RED upon cat paw tap!');
 
-// Reset back to 40% -> cat pats lamp back to GREEN!
-pctEl.textContent = '40%';
+// TEST 3A: Obsidian Prism telemetry snapshot API takes priority & beats agy-beautify dock when both exist!
+const beautifyDock = new MockElement('div', { id: 'agy-beautify-sidebar-dock' });
+const beautifyShadow = new MockElement('div');
+const pctEl = new MockElement('span', { id: 'dkPctVal', textContent: '55%' });
+beautifyShadow.appendChild(pctEl);
+beautifyDock.shadowRoot = beautifyShadow;
+doc.body.appendChild(beautifyDock);
+sandbox.window.__agPrismTelemetry = {
+  getSnapshotForBar: () => ({ speed: { latestTps: 88.4, context: { usedFraction: 0.4, maxTokens: 200000 } } }),
+};
 stepMs(420, 25);
+assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Obsidian Prism takes priority over agy-beautify');
+assert.strictEqual(api.getState().contextPct, 40, 'Reads usedFraction=0.4 from __agPrismTelemetry.getSnapshotForBar');
+assert.strictEqual(api.getState().tokPerSec, 88.4, 'Reads latestTps=88.4 from __agPrismTelemetry.getSnapshotForBar');
 for (let i = 0; i < 160; i++) {
   stepMs(40, 20);
   if (api.getState().displayedSignalAspect === 'green' && api.getState().propTaskKind === null) break;
 }
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Signal lamp switched back to GREEN upon cat paw tap!');
+
+// TEST 3A2: __agCsPulseBridgeInst.getDebugState() works even if pulse bar DOM is temporarily absent; removing Prism falls back cleanly to agy-beautify!
+delete sandbox.window.__agPrismTelemetry;
+prismBar.remove();
+sandbox.window.__agCsPulseBridgeInst = {
+  getDebugState: () => ({ attached: true, usedFraction: 0.42, maxTokens: 200000, latestTps: 51.2 }),
+};
+stepMs(420, 25);
+assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Reads Obsidian Prism via __agCsPulseBridgeInst.getDebugState()');
+assert.strictEqual(api.getState().contextPct, 42, 'Reads 42% from __agCsPulseBridgeInst');
+
+delete sandbox.window.__agCsPulseBridgeInst;
+stepMs(420, 25);
+assert.strictEqual(api.getState().contextSource, 'agy-beautify', 'Falls back cleanly to agy-beautify when Obsidian Prism is absent');
+assert.strictEqual(api.getState().contextPct, 55, 'Reads 55% from agy-beautify fallback');
+
+// Restore Obsidian Prism pulse bar at 40% for remaining tests
+prismPctEl.textContent = '40%';
+convView.appendChild(prismBar);
+stepMs(420, 25);
+assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Switches right back to obsidian-prism when restored');
 
 // ---- TEST 3B: Coffee cup & stretch zero-overlap spacing check ----
 const stClear = api.getState();
@@ -403,6 +444,7 @@ dispatchBrowserEvent(rcSig);
 assert.strictEqual(rcSig.defaultPrevented, true);
 assert.strictEqual(rcSig.immediateStopped, true);
 assert.strictEqual(api.getState().settingsOpen, true, 'Right-click on signal post opens settings popover');
+assert.ok((doc.querySelector('.scc-set-foot span')?.textContent || '').includes('(Prism)'), 'Settings footer shows (Prism) source');
 
 // Collapsible interaction cheat sheet inside settings popover
 const helpToggle = doc.querySelector('.scc-set-help-toggle');
@@ -490,7 +532,7 @@ assert.strictEqual(api.getState().lanternOff, false, 'Cat patted lantern back ON
 assert.strictEqual(batRots, 0, 'Zero unwanted whole-body rotation during prop_bat');
 
 api.destroy();
-console.log('ALL v12.2 ARCHITECTURE + PERF + IMMERSIVE SUITE TESTS PASSED!', {
+console.log('ALL v12.3 OBSIDIAN PRISM + ARCHITECTURE + PERF + IMMERSIVE SUITE TESTS PASSED!', {
   version: pluginJson.version,
   pointerDedup: 'pointer-only, 1 stageRect read/move, 0 when hidden',
   reviewTailScan: '0 layout reads on 80 historical Copy buttons',

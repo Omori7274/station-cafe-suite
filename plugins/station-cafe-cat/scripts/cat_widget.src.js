@@ -1,7 +1,7 @@
 (function mountStationCafeCat(globalObj) {
   'use strict';
 
-  const VERSION = '12.2.0';
+  const VERSION = '12.3.0';
   const CODE_HASH = '__SCC_CODE_HASH__';
   const GLOBAL_KEY = '__stationCafeCat';
   const STAGE_ID = 'station-cafe-cat-stage';
@@ -181,6 +181,7 @@
     tokPerSec: 0,
     contextPct: 0,
     contextDetected: false,
+    contextSource: null,
     signalInitialized: false,
     nightFactor: isNightNow() ? 1 : 0,
     settingsOpen: false,
@@ -1333,7 +1334,8 @@
 
     // 6. Footer: Hide pet cleanly (with 1-click restore pill!)
     const foot = mk('div', 'scc-set-foot');
-    foot.appendChild(mk('span', '', state.contextDetected ? `上下文监控：${state.contextPct}%` : '监控面板：未检测到'));
+    const srcLabel = state.contextSource === 'obsidian-prism' ? ' (Prism)' : state.contextSource === 'agy-beautify' ? ' (Beautify)' : '';
+    foot.appendChild(mk('span', '', state.contextDetected ? `上下文监控：${state.contextPct}%${srcLabel}` : '监控面板：未检测到'));
     const btnHide = mk('button', 'scc-set-btn', '临时隐藏桌宠');
     btnHide.type = 'button';
     btnHide.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ hidden: true }); });
@@ -2186,6 +2188,122 @@
     }
   }
 
+  const PRISM_PULSE_SEL = '#ag-prism-pulse-bar, [data-ag-prism-pulse-bar="true"], [data-ag-prism-fallback="1"], #ag-pulse-status-bar, [data-ag-pulse-bar="true"]';
+  const PRISM_SIDE_SEL = '[data-side-panel-body], [data-testid="side-question-panel"], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-content"]';
+
+  function parsePctText(raw) {
+    if (!raw) return null;
+    const m = /(\d+(?:\.\d+)?)\s*%/.exec(String(raw));
+    if (!m) return null;
+    const n = Number.parseFloat(m[1]);
+    return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
+  }
+
+  function parseTpsText(raw) {
+    if (!raw) return 0;
+    const m = /(\d+(?:\.\d+)?)/.exec(String(raw));
+    if (!m) return 0;
+    const n = Number.parseFloat(m[1]);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function findObsidianPrismPulseBar(card) {
+    const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
+    const cardInSide = Boolean(card?.closest?.(PRISM_SIDE_SEL));
+    const isUsable = (bar) => {
+      if (!bar || bar.isConnected === false || bar.hidden === true) return false;
+      if (bar.getAttribute?.('data-ag-prism-hidden') === '1' || bar.getAttribute?.('data-layout') === 'blocked') return false;
+      if (bar.style?.display === 'none') return false;
+      if (!cardInSide && bar.closest?.(PRISM_SIDE_SEL)) return false;
+      const bConv = bar.closest?.('[data-testid="conversation-view"]');
+      if (conv && bConv && bConv !== conv) return false;
+      return true;
+    };
+    if (conv) {
+      for (const bar of conv.querySelectorAll?.(PRISM_PULSE_SEL) || []) {
+        if (isUsable(bar)) return bar;
+      }
+    }
+    const byId = D.getElementById?.('ag-prism-pulse-bar');
+    if (isUsable(byId)) return byId;
+    for (const bar of D.querySelectorAll?.(PRISM_PULSE_SEL) || []) {
+      if (isUsable(bar)) return bar;
+    }
+    return null;
+  }
+
+  function readObsidianPrismMetrics(card) {
+    let tokPerSec = 0;
+    let contextPct = 0;
+    let contextDetected = false;
+
+    const bar = findObsidianPrismPulseBar(card);
+    if (bar) {
+      try {
+        const snap = W.__agPrismTelemetry?.getSnapshotForBar?.(bar);
+        if (snap && !snap.offline && !snap.stale) {
+          const ctxObj = snap.speed?.context || snap.context;
+          const frac = ctxObj?.usedFraction;
+          if (Number.isFinite(frac) && (frac > 0 || Number(ctxObj?.maxTokens) > 0 || ctxObj?.usedTokens != null)) {
+            contextPct = Math.min(100, Math.max(0, Math.round(frac * 100)));
+            contextDetected = true;
+          }
+          const spd = Number(snap.speed?.latestTps ?? snap.speed?.tps);
+          if (Number.isFinite(spd) && spd > 0) tokPerSec = spd;
+        }
+      } catch {}
+
+      const sr = bar.shadowRoot;
+      if (sr) {
+        if (!contextDetected) {
+          const pctNode = sr.getElementById?.('context-percent') || sr.querySelector?.('#context-percent');
+          const vialNode = sr.querySelector?.('[data-ag-pulse-vial-pct]');
+          let parsed = parsePctText(pctNode?.textContent);
+          if (parsed === null) parsed = parsePctText(vialNode?.textContent);
+          if (parsed === null && !pctNode && !vialNode) {
+            const fillNode = sr.getElementById?.('context-fill') || sr.querySelector?.('#context-fill');
+            parsed = parsePctText(fillNode?.style?.width);
+          }
+          if (parsed !== null) {
+            contextPct = parsed;
+            contextDetected = true;
+          }
+        }
+        if (tokPerSec <= 0) {
+          const rateNode =
+            sr.getElementById?.('latest-rate') ||
+            sr.querySelector?.('#latest-rate') ||
+            sr.getElementById?.('tps') ||
+            sr.querySelector?.('#tps') ||
+            sr.querySelector?.('[data-ag-pulse-vial-rate]');
+          const spd = parseTpsText(rateNode?.textContent);
+          if (spd > 0) tokPerSec = spd;
+        }
+      }
+    }
+
+    if (!contextDetected || tokPerSec <= 0) {
+      try {
+        const dbg = W.__agCsPulseBridgeInst?.getDebugState?.();
+        if (dbg && dbg.attached) {
+          if (!contextDetected) {
+            const frac = dbg.usedFraction;
+            if (Number.isFinite(frac) && (frac > 0 || Number(dbg.maxTokens) > 0 || dbg.usedTokens != null)) {
+              contextPct = Math.min(100, Math.max(0, Math.round(frac * 100)));
+              contextDetected = true;
+            }
+          }
+          if (tokPerSec <= 0) {
+            const spd = Number(dbg.latestTps ?? dbg.tps);
+            if (Number.isFinite(spd) && spd > 0) tokPerSec = spd;
+          }
+        }
+      } catch {}
+    }
+
+    return { tokPerSec, contextPct, contextDetected };
+  }
+
   function readBeautifyMetrics() {
     let tokPerSec = 0;
     let contextPct = 0;
@@ -2194,21 +2312,41 @@
     const sr = dock?.shadowRoot;
     if (sr) {
       const spdEl = sr.querySelector('.spd-val, .mini-spd');
-      if (spdEl) {
-        const m = /(\d+(?:\.\d+)?)/.exec(spdEl.textContent || '');
-        if (m) tokPerSec = Number.parseFloat(m[1]) || 0;
-      }
+      if (spdEl) tokPerSec = parseTpsText(spdEl.textContent);
       const pctEl = sr.getElementById('dkPctVal') || sr.getElementById('dkMiniCmp');
       if (pctEl) {
-        const raw = `${pctEl.textContent || ''} ${pctEl.getAttribute?.('title') || ''}`;
-        const m = /(\d{1,3})\s*%/.exec(raw);
-        if (m) {
-          contextPct = Math.min(100, Number.parseInt(m[1], 10) || 0);
+        const parsed = parsePctText(`${pctEl.textContent || ''} ${pctEl.getAttribute?.('title') || ''}`);
+        if (parsed !== null) {
+          contextPct = parsed;
           contextDetected = true;
         }
       }
     }
     return { tokPerSec, contextPct, contextDetected };
+  }
+
+  function readHostMetrics(card) {
+    const prism = readObsidianPrismMetrics(card);
+    if (prism.contextDetected) {
+      let tokPerSec = prism.tokPerSec;
+      if (tokPerSec <= 0) tokPerSec = readBeautifyMetrics().tokPerSec;
+      return { tokPerSec, contextPct: prism.contextPct, contextDetected: true, contextSource: 'obsidian-prism' };
+    }
+    const beautify = readBeautifyMetrics();
+    if (beautify.contextDetected) {
+      return {
+        tokPerSec: prism.tokPerSec || beautify.tokPerSec,
+        contextPct: beautify.contextPct,
+        contextDetected: true,
+        contextSource: 'agy-beautify',
+      };
+    }
+    return {
+      tokPerSec: prism.tokPerSec || beautify.tokPerSec,
+      contextPct: 0,
+      contextDetected: false,
+      contextSource: null,
+    };
   }
 
   function detectStreaming(card) {
@@ -2239,7 +2377,7 @@
     if (conv) {
       const spinSel = '[data-testid="status-loading-spinner"], [data-testid="agent-loading"], [data-testid*="subagent"] .animate-spin, [data-testid*="background-task"] .animate-spin';
       for (const el of conv.querySelectorAll(spinSel)) {
-        if (el.closest?.('[id^="agy-beautify-"], #' + STAGE_ID)) continue;
+        if (el.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], #' + STAGE_ID)) continue;
         if (isElemVisible(el)) return true;
       }
     }
@@ -2261,7 +2399,7 @@
     const candidates = [];
     if (scope !== D) {
       for (const dlg of D.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
-        if (!dlg.closest?.('[id^="agy-beautify-"]') && isElemVisible(dlg)) {
+        if (!dlg.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"]') && isElemVisible(dlg)) {
           for (const b of dlg.querySelectorAll('button')) candidates.push(b);
         }
       }
@@ -2276,7 +2414,7 @@
       const text = (btn.textContent || '').trim();
       if (!text || text.length > 28 || !approveRe.test(text)) continue;
       if (inputBox && inputBox.contains(btn)) continue;
-      if (btn.closest?.('[id^="agy-beautify-"], [data-testid="planner-response-text"], pre, code, #' + STAGE_ID)) continue;
+      if (btn.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], [data-testid="planner-response-text"], pre, code, #' + STAGE_ID)) continue;
       if (!isElemVisible(btn)) continue;
       if (btn.closest?.(approvalBoxSel)) return true;
       const bar = btn.parentElement?.parentElement || btn.parentElement;
@@ -2332,11 +2470,16 @@
     }
     state.streaming = nowStreaming;
 
-    const metrics = readBeautifyMetrics();
+    const metrics = readHostMetrics(anchorEl);
     if (metrics.tokPerSec > 0) state.tokPerSec = metrics.tokPerSec;
-    if (metrics.contextPct !== state.contextPct || metrics.contextDetected !== state.contextDetected) {
+    if (
+      metrics.contextPct !== state.contextPct ||
+      metrics.contextDetected !== state.contextDetected ||
+      metrics.contextSource !== state.contextSource
+    ) {
       state.contextPct = metrics.contextPct;
       state.contextDetected = metrics.contextDetected;
+      state.contextSource = metrics.contextSource;
       // On first mount/detection, silently align lamp color to current conversation without a redundant mount-time sprint;
       // subsequent threshold crossings (70%/90% or /compact reset) trigger the cat's alert -> sprint -> paw pat!
       if (state.contextDetected && !state.signalInitialized) {
@@ -3993,6 +4136,7 @@
       tokPerSec: state.tokPerSec,
       contextPct: state.contextPct,
       contextDetected: state.contextDetected,
+      contextSource: state.contextSource,
       pretendSleep,
       sleepApproaching: state.sleepApproaching,
       lanternOff: state.lanternOff,
