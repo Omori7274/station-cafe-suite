@@ -10,7 +10,7 @@ const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'assets', 'sprites_v11', 'master_v11_
 const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 
 const pluginJson = JSON.parse(fs.readFileSync(PLUGIN_JSON_PATH, 'utf8'));
-assert.strictEqual(pluginJson.version, '12.3.0', 'plugin.json synced to 12.3.0');
+assert.strictEqual(pluginJson.version, '12.3.1', 'plugin.json synced to 12.3.1');
 assert.ok(!pluginJson.description.includes('空杯塔'), 'plugin.json no longer mentions removed empty mug stack');
 
 const rawCode = fs.readFileSync(WIDGET_PATH, 'utf8').replace('__SCC_CODE_HASH__', 'test-v12-hash');
@@ -220,8 +220,8 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 vm.runInNewContext(rawCode, sandbox);
 const api = sandbox.__stationCafeCat;
-assert.ok(api && api.isAlive(), 'v12.3 mounted cleanly');
-assert.strictEqual(api.version, '12.3.0', 'version is 12.3.0');
+assert.ok(api && api.isAlive(), 'v12.3.1 mounted cleanly');
+assert.strictEqual(api.version, '12.3.1', 'version is 12.3.1');
 assert.strictEqual(api.getState().pointerMode, 'pointer', 'Uses PointerEvent only when available (no duplicate mouse listeners)');
 assert.strictEqual((winBubble.mousemove || []).length, 0, 'Zero duplicate mousemove listeners when PointerEvent exists');
 assert.strictEqual((winBubble.pointermove || []).length, 1, 'Exactly one pointermove listener');
@@ -296,7 +296,8 @@ stepMs(500, 50);
 assert.strictEqual(api.getState().renderedFrames, prevR, 'D.hidden skips rendering & polling');
 doc.hidden = false;
 
-// ---- TEST 3: Attach Obsidian Prism pulse bar -> ignores '—' placeholder, aligns silently on first real pct (78% -> amber), then live 40%/72%/92% cat-pat switches! ----
+// ---- TEST 3: Attach Obsidian Prism pulse bar -> ignores '—' placeholder, aligns silently on first real pct (78% -> amber), debounces 1.5s, holds on '—', silently re-aligns on chat switch! ----
+convView.setAttribute('data-cascade-id', '11111111-1111-4111-8111-111111111111');
 const prismBar = new MockElement('div', { id: 'ag-prism-pulse-bar', 'data-ag-prism-pulse-bar': 'true' });
 const prismShadow = new MockElement('div');
 const prismPctEl = new MockElement('span', { id: 'context-percent', textContent: '—' });
@@ -318,12 +319,17 @@ assert.strictEqual(api.getState().signalInitialized, true, 'Initial mount aligns
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Initial 78% aligns silently to amber on mount');
 assert.strictEqual(api.getState().propTaskKind, null, 'No redundant mount-time sprint on initial load!');
 
-// Now drop to 40% (< 70%) -> cat alerts (!), sprints over, and pats lamp to GREEN!
+// Brief glitch (< 1.5s) does NOT trigger cat sprint!
 prismPctEl.textContent = '40%';
-stepMs(420, 25);
+stepMs(600, 25);
+assert.strictEqual(api.getState().propTaskKind, null, 'Brief drop (< 1.5s debounce) does NOT trigger signal pat!');
+assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber during brief glitch!');
+
+// Hold 40% past 1.5s stability debounce -> cat alerts (!), sprints over, and pats lamp to GREEN!
+stepMs(1400, 25);
 assert.strictEqual(api.getState().desiredSignalAspect, 'green', 'Desired green at 40%');
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber until cat physically pats it!');
-assert.strictEqual(api.getState().propTaskKind, 'signal_switch', 'Cat alerts to pat signal green!');
+assert.strictEqual(api.getState().propTaskKind, 'signal_switch', 'Cat alerts to pat signal green after 1.5s stability!');
 let sawSignalPat = false;
 let signalPatRots = 0;
 for (let i = 0; i < 200; i++) {
@@ -337,9 +343,9 @@ assert.ok(sawSignalPat, 'Cat physically patted signal post!');
 assert.strictEqual(signalPatRots, 0, 'Zero whole-body rotation while patting signal post!');
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Signal lamp switched to GREEN on paw tap!');
 
-// Jump to 72% (>= 70%) -> cat alerts (!) and pats lamp to AMBER!
+// Jump to 72% (>= 70%) held >= 1.5s -> cat alerts (!) and pats lamp to AMBER!
 prismPctEl.textContent = '72%';
-stepMs(420, 25);
+stepMs(1950, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Lamp stays green before cat pat!');
 for (let i = 0; i < 160; i++) {
   stepMs(40, 20);
@@ -347,15 +353,46 @@ for (let i = 0; i < 160; i++) {
 }
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Signal lamp switched to AMBER upon cat paw tap!');
 
-// Jump to 92% (>= 90%) -> cat alerts (!) and pats lamp to RED!
+// Jump to 92% (>= 90%) held >= 1.5s -> cat alerts (!) and pats lamp to RED!
 prismPctEl.textContent = '92%';
-stepMs(420, 25);
+stepMs(1950, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber until cat pats it to red!');
 for (let i = 0; i < 160; i++) {
   stepMs(40, 20);
   if (api.getState().displayedSignalAspect === 'red' && api.getState().propTaskKind === null) break;
 }
 assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Signal lamp switched to RED upon cat paw tap!');
+
+// Transient '—' placeholder while on RED (92%) MUST hold RED and NOT send cat to pat green!
+prismPctEl.textContent = '—';
+stepMs(2000, 25);
+assert.strictEqual(api.getState().contextDetected, false, 'Temporarily undetected during Prism em-dash');
+assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Holds RED lamp aspect during transient em-dash');
+assert.strictEqual(api.getState().desiredSignalAspect, 'red', 'Desired aspect holds current lamp aspect when undetected');
+assert.strictEqual(api.getState().propTaskKind, null, 'ZERO spurious pat when Prism shows em-dash!');
+prismPctEl.textContent = '92%';
+stepMs(500, 25);
+assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Still RED after Prism recovers 92%');
+
+// Switching conversation (92% RED chat -> '—' -> new 25% chat) MUST silently align to GREEN with ZERO cat pat!
+convView.setAttribute('data-cascade-id', '22222222-2222-4222-8222-222222222222');
+prismPctEl.textContent = '—';
+stepMs(450, 25);
+assert.strictEqual(api.getState().propTaskKind, null, 'No pat during conversation switch em-dash');
+prismPctEl.textContent = '25%';
+stepMs(600, 25);
+assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'New conversation silently aligns to GREEN!');
+assert.strictEqual(api.getState().propTaskKind, null, 'ZERO redundant sprint/pat on conversation switch!');
+stepMs(1500, 25); // clear conversation-switch silent align grace window
+
+// Raise back to 92% briefly so TEST 3A can verify Prism telemetry snapshot priority -> 40%
+prismPctEl.textContent = '92%';
+stepMs(1950, 25);
+for (let i = 0; i < 160; i++) {
+  stepMs(40, 20);
+  if (api.getState().displayedSignalAspect === 'red' && api.getState().propTaskKind === null) break;
+}
+assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Back at RED before TEST 3A');
 
 // TEST 3A: Obsidian Prism telemetry snapshot API takes priority & beats agy-beautify dock when both exist!
 const beautifyDock = new MockElement('div', { id: 'agy-beautify-sidebar-dock' });
@@ -367,7 +404,7 @@ doc.body.appendChild(beautifyDock);
 sandbox.window.__agPrismTelemetry = {
   getSnapshotForBar: () => ({ speed: { latestTps: 88.4, context: { usedFraction: 0.4, maxTokens: 200000 } } }),
 };
-stepMs(420, 25);
+stepMs(1950, 25);
 assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Obsidian Prism takes priority over agy-beautify');
 assert.strictEqual(api.getState().contextPct, 40, 'Reads usedFraction=0.4 from __agPrismTelemetry.getSnapshotForBar');
 assert.strictEqual(api.getState().tokPerSec, 88.4, 'Reads latestTps=88.4 from __agPrismTelemetry.getSnapshotForBar');

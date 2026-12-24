@@ -18,9 +18,21 @@ for arg in "$@"; do
 done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TESTED_PRISM_VERSION="1.1.1"
+IS_SANDBOX=0
+if [[ -n "${TARGET_CONFIG_DIR:-}" ]]; then
+  IS_SANDBOX=1
+fi
 TARGET_CONFIG_DIR="${TARGET_CONFIG_DIR:-${HOME}/.gemini/config}"
 TARGET_PLUGINS="${TARGET_CONFIG_DIR}/plugins"
 mkdir -p "${TARGET_PLUGINS}"
+
+# 0. 运行前提示：避免客户端或 Prism 守护进程在运行时回写覆盖 config.json
+if [[ "${IS_SANDBOX}" -eq 0 ]]; then
+  if pgrep -if antigravity >/dev/null 2>&1 || [[ -f "${TARGET_PLUGINS}/obsidian-prism/.daemon.pid" ]]; then
+    echo "警告：检测到 Antigravity 或 Obsidian Prism 守护进程可能正在运行。为防止 Prism 内存配置回写覆盖刚合并的设置，建议先完全退出 Antigravity 客户端后再运行本脚本。" >&2
+  fi
+fi
 
 # 1. 安装主题插件 station-cafe
 THEME_SRC="${REPO_ROOT}/plugins/station-cafe"
@@ -84,6 +96,12 @@ if [[ "${SKIP_PRISM}" -eq 0 ]]; then
   PRISM_DIR="${TARGET_PLUGINS}/obsidian-prism"
   if [[ -d "${PRISM_DIR}" && -f "${CFG_OVERRIDES}" ]]; then
     PRISM_INSTALLED=1
+    if [[ -f "${PRISM_DIR}/plugin.json" ]] && command -v node >/dev/null 2>&1; then
+      PRISM_VER="$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version||"")}catch{}' "${PRISM_DIR}/plugin.json")"
+      if [[ -n "${PRISM_VER}" && "${PRISM_VER}" != "${TESTED_PRISM_VERSION}" ]]; then
+        echo "      提示：检测到本机 Obsidian Prism 版本为 ${PRISM_VER}（本套装实测版本为 ${TESTED_PRISM_VERSION}）。若后续接口变更导致信号灯未读取到百分比，会自动回退且不会报错。"
+      fi
+    fi
     PRISM_CFG="${PRISM_DIR}/config.json"
     PRISM_BASE="${PRISM_CFG}"
     if [[ ! -f "${PRISM_BASE}" ]]; then

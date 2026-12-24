@@ -16,12 +16,23 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$TestedPrismVersion = '1.1.1'
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-if ([string]::IsNullOrWhiteSpace($TargetConfigDir)) {
+$IsSandbox = -not [string]::IsNullOrWhiteSpace($TargetConfigDir)
+if (-not $IsSandbox) {
   $TargetConfigDir = Join-Path $env:USERPROFILE '.gemini\config'
 }
 $TargetPlugins = Join-Path $TargetConfigDir 'plugins'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# 0. 运行前提示：避免客户端或 Prism 守护进程在运行时回写覆盖 config.json
+if (-not $IsSandbox) {
+  $agyProc = Get-Process -Name '*Antigravity*' -ErrorAction SilentlyContinue
+  $prismPidFile = Join-Path $TargetPlugins 'obsidian-prism\.daemon.pid'
+  if ($agyProc -or (Test-Path $prismPidFile)) {
+    Write-Warning '检测到 Antigravity 或 Obsidian Prism 守护进程可能正在运行。为防止 Prism 内存配置回写覆盖刚合并的设置，建议先完全退出 Antigravity 客户端后再运行本脚本（若配置未生效，退出客户端后重跑一次即可）。'
+  }
+}
 
 New-Item -ItemType Directory -Force -Path $TargetPlugins | Out-Null
 
@@ -86,6 +97,15 @@ if (-not $SkipPrism) {
   $PrismDir = Join-Path $TargetPlugins 'obsidian-prism'
   if ((Test-Path $PrismDir) -and (Test-Path $CfgOverrides)) {
     $PrismInstalled = $true
+    $PrismMetaPath = Join-Path $PrismDir 'plugin.json'
+    if (Test-Path $PrismMetaPath) {
+      try {
+        $prismMeta = Get-Content -Raw -Encoding UTF8 $PrismMetaPath | ConvertFrom-Json
+        if ($prismMeta.version -and ($prismMeta.version -ne $TestedPrismVersion)) {
+          Write-Host "      提示：检测到本机 Obsidian Prism 版本为 $($prismMeta.version)（本套装实测版本为 $TestedPrismVersion）。若后续接口变更导致信号灯未读取到百分比，会自动回退且不会报错。" -ForegroundColor Yellow
+        }
+      } catch {}
+    }
     $PrismCfgPath = Join-Path $PrismDir 'config.json'
     $PrismBasePath = if (Test-Path $PrismCfgPath) { $PrismCfgPath } else { Join-Path $PrismDir 'config.example.json' }
     if (Test-Path $PrismCfgPath) {

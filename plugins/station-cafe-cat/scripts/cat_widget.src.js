@@ -1,7 +1,7 @@
 (function mountStationCafeCat(globalObj) {
   'use strict';
 
-  const VERSION = '12.3.0';
+  const VERSION = '12.3.1';
   const CODE_HASH = '__SCC_CODE_HASH__';
   const GLOBAL_KEY = '__stationCafeCat';
   const STAGE_ID = 'station-cafe-cat-stage';
@@ -182,7 +182,11 @@
     contextPct: 0,
     contextDetected: false,
     contextSource: null,
+    conversationKey: '',
+    convSwitchedAt: 0,
     signalInitialized: false,
+    pendingSignalAspect: null,
+    pendingSignalSince: 0,
     nightFactor: isNightNow() ? 1 : 0,
     settingsOpen: false,
     helpOpen: false,
@@ -336,8 +340,25 @@
     return { visible, sigX, sigY, sigCenterX: sigX + 7.5 };
   }
 
+  const SIGNAL_DEBOUNCE_MS = 1500;
+  const CONV_SILENT_ALIGN_MS = 1800;
+
+  function detectConversationKey(card) {
+    const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
+    const domCid =
+      conv?.getAttribute?.('data-cascade-id') ||
+      conv?.closest?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id') ||
+      '';
+    if (domCid && String(domCid).trim()) return `cid:${String(domCid).trim().toLowerCase()}`;
+    const pathname = String(W.location?.pathname || '');
+    const m = /\/c\/([0-9a-f-]{8,})/i.exec(pathname);
+    if (m) return `url:${m[1].toLowerCase()}`;
+    return '';
+  }
+
   function getDesiredSignalAspect() {
-    if (!state.contextDetected) return 'green';
+    // Hold current lamp aspect when metrics temporarily disappear (e.g. Prism '—' placeholder / reload)
+    if (!state.contextDetected) return state.displayedSignalAspect;
     if (state.contextPct >= settings.redThreshold) return 'red';
     if (state.contextPct >= settings.amberThreshold) return 'amber';
     return 'green';
@@ -2470,23 +2491,57 @@
     }
     state.streaming = nowStreaming;
 
+    const nextConvKey = detectConversationKey(anchorEl);
+    if (nextConvKey && state.conversationKey && nextConvKey !== state.conversationKey) {
+      state.conversationKey = nextConvKey;
+      state.signalInitialized = false;
+      state.convSwitchedAt = now;
+      state.pendingSignalAspect = null;
+      state.pendingSignalSince = 0;
+      if (state.propTask?.kind === 'signal_switch') cancelPropTask();
+    } else if (nextConvKey && !state.conversationKey) {
+      state.conversationKey = nextConvKey;
+    }
+
     const metrics = readHostMetrics(anchorEl);
     if (metrics.tokPerSec > 0) state.tokPerSec = metrics.tokPerSec;
-    if (
+    const metricsChanged =
       metrics.contextPct !== state.contextPct ||
       metrics.contextDetected !== state.contextDetected ||
-      metrics.contextSource !== state.contextSource
-    ) {
+      metrics.contextSource !== state.contextSource;
+    if (metricsChanged) {
       state.contextPct = metrics.contextPct;
       state.contextDetected = metrics.contextDetected;
       state.contextSource = metrics.contextSource;
-      // On first mount/detection, silently align lamp color to current conversation without a redundant mount-time sprint;
-      // subsequent threshold crossings (70%/90% or /compact reset) trigger the cat's alert -> sprint -> paw pat!
-      if (state.contextDetected && !state.signalInitialized) {
-        state.signalInitialized = true;
-        state.displayedSignalAspect = getDesiredSignalAspect();
-      }
       if (state.settingsOpen) renderSettingsPanel();
+    }
+
+    if (state.contextDetected) {
+      const desired = getDesiredSignalAspect();
+      if (!state.signalInitialized) {
+        // Silent alignment on initial load OR immediately after switching conversations
+        state.signalInitialized = true;
+        state.displayedSignalAspect = desired;
+        state.pendingSignalAspect = null;
+        state.pendingSignalSince = 0;
+      } else if (state.convSwitchedAt > 0 && (now - state.convSwitchedAt) < CONV_SILENT_ALIGN_MS) {
+        // Still inside conversation-switch settle grace window -> keep silent alignment cleanly
+        state.displayedSignalAspect = desired;
+        state.pendingSignalAspect = null;
+        state.pendingSignalSince = 0;
+      } else if (desired !== state.displayedSignalAspect) {
+        if (state.pendingSignalAspect !== desired) {
+          state.pendingSignalAspect = desired;
+          state.pendingSignalSince = now;
+        }
+      } else {
+        state.pendingSignalAspect = null;
+        state.pendingSignalSince = 0;
+      }
+    } else {
+      // Metrics temporarily unavailable (e.g. Prism '—' placeholder): hold current lamp aspect & reset debounce
+      state.pendingSignalAspect = null;
+      state.pendingSignalSince = 0;
     }
 
     computeHostMode(now);
@@ -3139,9 +3194,17 @@
     }
 
     // Context threshold alert duty (70% amber / 90% red / return to green):
-    // Signal lamp does NOT change by itself — the cat notices (!), runs over, and physically pats it!
+    // Signal lamp does NOT change by itself — once the new aspect stays steady for 1.5s in the active conversation,
+    // the cat notices (!), runs over, and physically pats the signal post!
     const desiredSig = getDesiredSignalAspect();
-    if (state.displayedSignalAspect !== desiredSig && (state.act === 'sit' || state.act === 'focus' || state.act === 'walk')) {
+    const signalDebounceReady =
+      state.contextDetected &&
+      state.signalInitialized &&
+      state.displayedSignalAspect !== desiredSig &&
+      state.pendingSignalAspect === desiredSig &&
+      state.pendingSignalSince > 0 &&
+      (now - state.pendingSignalSince) >= SIGNAL_DEBOUNCE_MS;
+    if (signalDebounceReady && (state.act === 'sit' || state.act === 'focus' || state.act === 'walk')) {
       if (startPropTask('signal_switch', now, { targetAspect: desiredSig })) return;
     }
 
@@ -4159,6 +4222,8 @@
       isNight: isNightNow(),
       nightFactor: Number(state.nightFactor.toFixed(3)),
       signalInitialized: state.signalInitialized,
+      conversationKey: state.conversationKey,
+      pendingSignalAspect: state.pendingSignalAspect,
       settings: { ...settings },
       settingsOpen: state.settingsOpen,
       helpOpen: state.helpOpen,

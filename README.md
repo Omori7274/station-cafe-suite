@@ -9,7 +9,7 @@
    - 内置高清氛围壁纸原图（`assets/station-cafe.jpg`）。
 2. **`plugins/station-cafe-cat`**（运行版约 `305 KB`，本仓库同时归档完整前端源码、回归测试与 11 张原画精灵表）
    - 精细半像素（Hi-Bit）黑猫站长桌宠，全原生多帧躯干锁定局部动画，无悬停文字弹窗干扰。
-   - **上下文监控（v12.3）**：优先读取 **Obsidian Prism** 的脉冲栏上下文百分比与 `tok/s` 速率（自动兼容 `agy-beautify` 作为回退）。
+   - **上下文监控（v12.3.1）**：优先读取 **Obsidian Prism** 的脉冲栏上下文百分比与 `tok/s` 速率（已在 **Obsidian Prism `1.1.1`** 实测适配，若后续版本接口变化会自动回退到 `agy-beautify` 或静默显示「未检测到」）。首次加载及切换对话时静默对齐，短暂出现 `—` 占位符时保持原灯色，同一对话中新阈值连续稳定 `1.5s` 后猫猫才去拍灯。
    - **左侧道具**：小鱼干零食罐（按住拖拽投喂）+ 日式三色铁路信号灯（上下文达 `70% / 90%` 时猫猫弹出 `!` 警觉并跑去亲手拍灯变黄/红；左键试灯，右键打开设置面板）。
    - **右侧道具**：复古煤油提灯（实时轮廓受光与反向投影，点击灭灯后猫猫跑来拍亮）+ 热咖啡杯（点击续杯冒热气，触发闻咖啡嫌弃飞机耳 / 拍散热气）。
    - **沉浸与低耗优化**：`19:00` 自动入夜光影切换、可选 Web Audio 站台小铜铃提示音（默认静音）、多窗口设置与假睡同步、离屏缓存与自适应降频、`12s` 稳态心跳 + `fs.watch` 热重载守护进程。
@@ -22,9 +22,9 @@
 ## 换新设备 1:1 复原步骤
 
 ### 前提条件
-- 已安装 Antigravity 客户端
+- 已安装 Antigravity 客户端（**运行安装脚本前请先完全退出 Antigravity 客户端**，避免 Obsidian Prism 守护进程从内存回写覆盖刚合并的 `config.json`）
 - 已安装 **Node.js**（黑猫桌宠守护进程依赖 `node` 运行；日常使用不需要 Python）
-- 推荐先通过 **AGY Market** 或官方仓库（https://github.com/RMvdesi/obsidian-prism）安装 **Obsidian Prism**（用于渲染背景壁纸光学效果及提供上下文监控源）
+- 推荐先通过 **AGY Market** 或官方仓库（https://github.com/RMvdesi/obsidian-prism）安装 **Obsidian Prism**（已在 `1.1.1` 版本实测适配，用于渲染背景壁纸光学效果及提供上下文监控源）
 
 ### Windows（PowerShell）
 
@@ -77,3 +77,13 @@ node plugins/station-cafe-cat/scripts/test_all.cjs
 # 如果改了本机 ~/.gemini/config/ 下的插件或调整了 Obsidian Prism 壁纸参数，可一键同步脱敏回本仓库
 node sync_from_local.mjs
 ```
+
+> 长期同步到 GitHub 建议使用 **GitHub Desktop** 或 `git` 命令行（网页拖拽上传只能新增/覆盖，无法自动删除已移除的旧文件）。
+
+---
+
+## 素材与许可说明
+
+- 本仓库代码采用 [MIT License](./LICENSE) 开源。
+- `plugins/station-cafe/assets/station-cafe.jpg` 及 `plugins/station-cafe-cat/assets/` 中的黑猫与道具半像素精灵素材为 AI 生成并经手工量化裁剪制作。
+- `presets/obsidian-prism/` 仅包含用户个人壁纸与视觉参数模板，不包含第三方插件代码。
