@@ -8,11 +8,14 @@
   携带 -SkipPrism 时，跳过写入 Obsidian Prism 壁纸与视觉预设。
 .PARAMETER TargetConfigDir
   可选，指定目标 .gemini\config 目录（默认 %USERPROFILE%\.gemini\config，主要用于本地沙盒验证）。
+.PARAMETER WallpaperDir
+  可选，指定 Obsidian Prism 壁纸存放目录（默认放到系统「图片」目录 Pictures\StationCafe，避开 Obsidian Prism 禁止读取 .gemini 目录的安全限制）。
 #>
 param(
   [switch]$Full,
   [switch]$SkipPrism,
-  [string]$TargetConfigDir = ''
+  [string]$TargetConfigDir = '',
+  [string]$WallpaperDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,14 +73,27 @@ if ($Full) {
   Write-Host "[2/3] 已安装黑猫桌宠插件（精简运行版） -> $CatDst"
 }
 
-# 3. 还原 Obsidian Prism 壁纸与视觉预设（自动绑定到本机安装好的 station-cafe.jpg 绝对路径）
+# 3. 还原 Obsidian Prism 壁纸与视觉预设（将壁纸复制到非敏感目录 Pictures\StationCafe，避开 Prism 对 .gemini 目录的安全拦截）
 $PrismApplied = $false
 $PrismInstalled = $false
 if (-not $SkipPrism) {
   $PresetDir = Join-Path $RepoRoot 'presets\obsidian-prism'
   $WpTemplate = Join-Path $PresetDir 'wallpaper.template.json'
   $CfgOverrides = Join-Path $PresetDir 'config.overrides.json'
-  $InstalledWallpaper = [System.IO.Path]::GetFullPath((Join-Path $ThemeDst 'assets\station-cafe.jpg'))
+  $SourceWallpaper = [System.IO.Path]::GetFullPath((Join-Path $ThemeDst 'assets\station-cafe.jpg'))
+
+  if ([string]::IsNullOrWhiteSpace($WallpaperDir)) {
+    if ($IsSandbox) {
+      $WallpaperDir = Join-Path (Split-Path -Parent $TargetConfigDir) 'station-cafe-wallpapers'
+    } else {
+      $pics = [Environment]::GetFolderPath('MyPictures')
+      if ([string]::IsNullOrWhiteSpace($pics)) { $pics = Join-Path $env:USERPROFILE 'Pictures' }
+      $WallpaperDir = Join-Path $pics 'StationCafe'
+    }
+  }
+  New-Item -ItemType Directory -Force -Path $WallpaperDir | Out-Null
+  $InstalledWallpaper = [System.IO.Path]::GetFullPath((Join-Path $WallpaperDir 'station-cafe.jpg'))
+  Copy-Item -Path $SourceWallpaper -Destination $InstalledWallpaper -Force
 
   if (Test-Path $WpTemplate) {
     $TargetWp = Join-Path $TargetConfigDir 'obsidian-prism-wallpaper.json'
@@ -85,13 +101,13 @@ if (-not $SkipPrism) {
       Copy-Item -Path $TargetWp -Destination "$TargetWp.bak" -Force
     }
     $rawWp = [System.IO.File]::ReadAllText($WpTemplate, $Utf8NoBom)
-    # 使用 JSON 转义后的绝对路径替换占位符（兼容任意盘符/用户名）
+    # 使用 JSON 转义后的绝对路径替换占位符（位于安全目录，不含 .gemini / AppData 等敏感段）
     $escapedPath = ($InstalledWallpaper | ConvertTo-Json).Trim('"')
     $renderedWp = $rawWp.Replace('{{WALLPAPER_PATH}}', $escapedPath)
     [System.IO.File]::WriteAllText($TargetWp, $renderedWp, $Utf8NoBom)
     $PrismApplied = $true
     Write-Host "[3/3] 已还原 Obsidian Prism 壁纸配置 -> $TargetWp"
-    Write-Host "      壁纸路径已自动绑定 -> $InstalledWallpaper"
+    Write-Host "      壁纸已复制到安全目录并自动绑定 -> $InstalledWallpaper"
   }
 
   $PrismDir = Join-Path $TargetPlugins 'obsidian-prism'

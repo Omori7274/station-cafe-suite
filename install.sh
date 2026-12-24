@@ -65,13 +65,23 @@ else
   echo "[2/3] 已安装黑猫桌宠插件（精简运行版） -> ${CAT_DST}"
 fi
 
-# 3. 还原 Obsidian Prism 壁纸与视觉预设
+# 3. 还原 Obsidian Prism 壁纸与视觉预设（将壁纸复制到非敏感目录 ~/Pictures/StationCafe，避开 Prism 对 .gemini 目录的安全拦截）
 PRISM_INSTALLED=0
 if [[ "${SKIP_PRISM}" -eq 0 ]]; then
   PRESET_DIR="${REPO_ROOT}/presets/obsidian-prism"
   WP_TEMPLATE="${PRESET_DIR}/wallpaper.template.json"
   CFG_OVERRIDES="${PRESET_DIR}/config.overrides.json"
-  INSTALLED_WALLPAPER="${THEME_DST}/assets/station-cafe.jpg"
+  SOURCE_WALLPAPER="${THEME_DST}/assets/station-cafe.jpg"
+  if [[ -z "${WALLPAPER_DIR:-}" ]]; then
+    if [[ "${IS_SANDBOX}" -eq 1 ]]; then
+      WALLPAPER_DIR="$(dirname "${TARGET_CONFIG_DIR}")/station-cafe-wallpapers"
+    else
+      WALLPAPER_DIR="${HOME}/Pictures/StationCafe"
+    fi
+  fi
+  mkdir -p "${WALLPAPER_DIR}"
+  INSTALLED_WALLPAPER="${WALLPAPER_DIR}/station-cafe.jpg"
+  cp "${SOURCE_WALLPAPER}" "${INSTALLED_WALLPAPER}"
 
   if [[ -f "${WP_TEMPLATE}" ]]; then
     TARGET_WP="${TARGET_CONFIG_DIR}/obsidian-prism-wallpaper.json"
@@ -87,7 +97,7 @@ if [[ "${SKIP_PRISM}" -eq 0 ]]; then
         fs.writeFileSync(out, raw.replaceAll("{{WALLPAPER_PATH}}", escaped), "utf8");
       ' "${WP_TEMPLATE}" "${INSTALLED_WALLPAPER}" "${TARGET_WP}"
       echo "[3/3] 已还原 Obsidian Prism 壁纸配置 -> ${TARGET_WP}"
-      echo "      壁纸路径已自动绑定 -> ${INSTALLED_WALLPAPER}"
+      echo "      壁纸已复制到安全目录并自动绑定 -> ${INSTALLED_WALLPAPER}"
     else
       echo "警告：未检测到 Node.js，跳过写入 ${TARGET_WP}。安装 Node.js 后重新运行本脚本即可。" >&2
     fi

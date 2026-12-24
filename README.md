@@ -14,7 +14,7 @@
    - **右侧道具**：复古煤油提灯（实时轮廓受光与反向投影，点击灭灯后猫猫跑来拍亮）+ 热咖啡杯（点击续杯冒热气，触发闻咖啡嫌弃飞机耳 / 拍散热气）。
    - **沉浸与低耗优化**：`19:00` 自动入夜光影切换、可选 Web Audio 站台小铜铃提示音（默认静音）、多窗口设置与假睡同步、离屏缓存与自适应降频、`12s` 稳态心跳 + `fs.watch` 热重载守护进程。
 3. **`presets/obsidian-prism`**（便携脱敏预设，不含第三方源码）
-   - `wallpaper.template.json`：完整保存你的 Obsidian Prism 壁纸光学参数（`stage: island`、`exposure: 0.36`、`dimOverlay: 0.5`、`zonalReadingMask: 0.94`、`zonalSidebarTrans: 0.72`、`surfaceCohesion: 0.75` 等），安装脚本会自动把壁纸路径绑定到新设备上的 `plugins/station-cafe/assets/station-cafe.jpg`，换盘符/换系统也能直接生效。
+   - `wallpaper.template.json`：完整保存你的 Obsidian Prism 壁纸光学参数（`stage: island`、`exposure: 0.36`、`dimOverlay: 0.5`、`zonalReadingMask: 0.94`、`zonalSidebarTrans: 0.72`、`surfaceCohesion: 0.75` 等）。由于 Obsidian Prism 的安全机制会拦截 `.gemini` 目录下的本地媒体，安装脚本会自动把 `station-cafe.jpg` 复制到系统图片目录 `Pictures/StationCafe/station-cafe.jpg` 并自动绑定路径（也可通过 `-WallpaperDir` / `WALLPAPER_DIR` 自定义目录）。
    - `config.overrides.json`：自动为 Obsidian Prism 同步关键联动开关——`palette: "host"`（沿用深夜车站咖啡馆配色）、`themeOverride: "dark"`（锁定深色氛围）、`mascot: "off"`（关闭自带螃蟹避免和黑猫重叠）、`features.wallpaper: true`。
 
 ---
