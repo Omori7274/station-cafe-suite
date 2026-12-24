@@ -1,0 +1,49 @@
+name: Station Cafe Suite CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check widget & daemon
+        run: |
+          node --check plugins/station-cafe-cat/scripts/cat_widget.src.js
+          node --check plugins/station-cafe-cat/sidecars/cat_daemon/cat_widget.js
+          node --check plugins/station-cafe-cat/sidecars/cat_daemon/daemon.mjs
+      - name: Run cat widget regression suite
+        run: node plugins/station-cafe-cat/scripts/test_all.cjs
+      - name: Validate sanitized Obsidian Prism presets
+        run: |
+          node -e '
+            const fs = require("fs");
+            const assert = require("assert");
+            const wpRaw = fs.readFileSync("presets/obsidian-prism/wallpaper.template.json", "utf8");
+            const wp = JSON.parse(wpRaw);
+            assert.strictEqual(wp.mediaPath, "{{WALLPAPER_PATH}}");
+            assert.strictEqual(wp.slots.dark.source.path, "{{WALLPAPER_PATH}}");
+            assert.ok(!/[A-Za-z]:\\\\/.test(wpRaw), "No local Windows drive paths leaked");
+            const ov = JSON.parse(fs.readFileSync("presets/obsidian-prism/config.overrides.json", "utf8"));
+            assert.strictEqual(ov.palette, "host");
+            assert.strictEqual(ov.themeOverride, "dark");
+            assert.strictEqual(ov.mascot, "off");
+            console.log("Preset validation passed!");
+          '
+      - name: Smoke test install.sh wallpaper path safety
+        run: |
+          chmod +x ./install.sh
+          TARGET_CONFIG_DIR="/tmp/scc-ci/cfg" WALLPAPER_DIR="/tmp/scc-ci/Pictures/StationCafe" ./install.sh
+          node -e '
+            const fs = require("fs");
+            const assert = require("assert");
+            const wp = JSON.parse(fs.readFileSync("/tmp/scc-ci/cfg/obsidian-prism-wallpaper.json", "utf8"));
+            assert.ok(fs.existsSync(wp.mediaPath), "Installed wallpaper exists");
+            assert.ok(!wp.mediaPath.toLowerCase().includes(".gemini"), "Wallpaper path must NOT contain .gemini");
+            console.log("install.sh smoke test passed:", wp.mediaPath);
+          '
