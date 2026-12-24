@@ -10,7 +10,7 @@ const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'assets', 'sprites_v11', 'master_v11_
 const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 
 const pluginJson = JSON.parse(fs.readFileSync(PLUGIN_JSON_PATH, 'utf8'));
-assert.strictEqual(pluginJson.version, '12.3.1', 'plugin.json synced to 12.3.1');
+assert.strictEqual(pluginJson.version, '12.3.2', 'plugin.json synced to 12.3.2');
 assert.ok(!pluginJson.description.includes('空杯塔'), 'plugin.json no longer mentions removed empty mug stack');
 
 const rawCode = fs.readFileSync(WIDGET_PATH, 'utf8').replace('__SCC_CODE_HASH__', 'test-v12-hash');
@@ -220,8 +220,8 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 vm.runInNewContext(rawCode, sandbox);
 const api = sandbox.__stationCafeCat;
-assert.ok(api && api.isAlive(), 'v12.3.1 mounted cleanly');
-assert.strictEqual(api.version, '12.3.1', 'version is 12.3.1');
+assert.ok(api && api.isAlive(), 'v12.3.2 mounted cleanly');
+assert.strictEqual(api.version, '12.3.2', 'version is 12.3.2');
 assert.strictEqual(api.getState().pointerMode, 'pointer', 'Uses PointerEvent only when available (no duplicate mouse listeners)');
 assert.strictEqual((winBubble.mousemove || []).length, 0, 'Zero duplicate mousemove listeners when PointerEvent exists');
 assert.strictEqual((winBubble.pointermove || []).length, 1, 'Exactly one pointermove listener');
@@ -441,6 +441,47 @@ const cupRight = stClear.cupX + bundle.meta.cupW;
 assert.ok(stClear.coffeeSitX - 30 >= cupRight + 1, `sniff_1 paws (${stClear.coffeeSitX - 30}) clear cup right (${cupRight})`);
 assert.ok(stClear.coffeeSitX - 24 >= cupRight + 7, `recoil paws (${stClear.coffeeSitX - 24}) clear cup right (${cupRight})`);
 assert.ok(stClear.homeX - 29 >= cupRight + 8, `stretch_2 paws at homeX (${stClear.homeX - 29}) clear cup right (${cupRight})`);
+
+// ---- TEST 3C: New Chat top-left pill bar avoidance (shift right when space allows, hide when ultra-narrow, snap back left when pills disappear!) ----
+assert.strictEqual(api.getState().jarX, 10, 'Default jarX is 10 when no top-left pills exist');
+assert.strictEqual(api.getState().leftObstructionLogX, 0, 'No left obstruction in normal chat');
+
+const topPillBar = new MockElement('div', { 'data-testid': 'input-box-bottom-toolbar' }, { left: 100, top: 644, width: 220, height: 32 });
+const hostPill = new MockElement('button', { textContent: '这台电脑' }, { left: 100, top: 644, width: 105, height: 30 });
+const projPill = new MockElement('button', { textContent: 'PSCAD' }, { left: 213, top: 644, width: 83, height: 30 });
+topPillBar.appendChild(hostPill);
+topPillBar.appendChild(projPill);
+// Insert BEFORE composerCard inside inputBox (exact Antigravity New Chat DOM structure!)
+topPillBar.parentElement = inputBox;
+inputBox.children.unshift(topPillBar);
+
+stepMs(420, 25);
+const stShifted = api.getState();
+assert.ok(stShifted.leftObstructionLogX >= Math.ceil((196 + 8) / 1.5), `Detected top-left pill right edge (${stShifted.leftObstructionLogX})`);
+assert.strictEqual(stShifted.jarVisible, true, 'Jar remains visible and shifts right of New Chat pills');
+assert.strictEqual(stShifted.signalVisible, true, 'Signal post remains visible and shifts right of New Chat pills');
+assert.strictEqual(stShifted.jarX, stShifted.leftObstructionLogX, 'Jar shifted cleanly to right of pills');
+assert.strictEqual(stShifted.signalX, stShifted.jarX + bundle.meta.jarW + 7, 'Signal post shifted right alongside jar');
+assert.ok(stShifted.signalX + 15 + 12 <= stShifted.homeX - 92, 'Shifted signal post stays cleanly clear of oil lantern');
+assert.ok(stShifted.minPatrolX >= stShifted.signalX + 15 + 15, 'Cat patrol minX stays clear of shifted props & pills');
+
+// Ultra-wide pills (cannot fit jar+signal before oil lantern) -> graceful hide fallback!
+projPill._rect = { left: 213, top: 644, width: 165, height: 30 }; // right = 378 -> relRight = 278px -> logX = 191, lanX = 237 -> 191 + 41 + 12 = 244 > 237
+stepMs(420, 25);
+const stNarrow = api.getState();
+assert.strictEqual(stNarrow.jarVisible, false, 'Jar gracefully hides when space between wide pills & lantern is too tight');
+assert.strictEqual(stNarrow.signalVisible, false, 'Signal post gracefully hides alongside jar (never stranded on pills)');
+
+// Remove top pill bar (entering an active conversation) -> snaps smoothly back to classic left corner!
+topPillBar.remove();
+stepMs(420, 25);
+const stBackLeft = api.getState();
+assert.strictEqual(stBackLeft.leftObstructionLogX, 0, 'Obstruction clears when pills disappear');
+assert.strictEqual(stBackLeft.jarVisible, true, 'Jar restored on entering chat');
+assert.strictEqual(stBackLeft.signalVisible, true, 'Signal post restored on entering chat');
+assert.strictEqual(stBackLeft.jarX, 10, 'Jar returned to classic left x=10');
+assert.strictEqual(stBackLeft.signalX, 10 + bundle.meta.jarW + 7, 'Signal post returned to classic left');
+assert.strictEqual(stBackLeft.minPatrolX, 76, 'Full left patrol bound restored');
 
 // Move cat back to homeX cleanly for day/night & settings tests
 const catScreenX = 100 + api.getState().catX * 1.5;

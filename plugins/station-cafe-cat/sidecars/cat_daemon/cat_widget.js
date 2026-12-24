@@ -1,7 +1,7 @@
 (function mountStationCafeCat(globalObj) {
   'use strict';
 
-  const VERSION = '12.3.1';
+  const VERSION = '12.3.2';
   const CODE_HASH = '__SCC_CODE_HASH__';
   const GLOBAL_KEY = '__stationCafeCat';
   const STAGE_ID = 'station-cafe-cat-stage';
@@ -90,7 +90,9 @@
   let cssW = 480;
   let logW = Math.round(cssW / PIXEL_SCALE);
   let jarVisible = true;
+  let signalVisible = true;
   let jarX = 10;
+  let leftObstructionLogX = 0;
 
   let pretendSleep = false;
   try {
@@ -334,8 +336,8 @@
   const SIGNAL_W = 15;
   const SIGNAL_H = 37;
   function getSignalPos() {
-    const visible = logW >= 188;
-    const sigX = jarVisible ? (jarX + META.jarW + 7) : 12;
+    const visible = signalVisible && logW >= 188;
+    const sigX = jarVisible ? (jarX + META.jarW + 7) : Math.max(12, leftObstructionLogX);
     const sigY = LEDGE_LY - SIGNAL_H + 2;
     return { visible, sigX, sigY, sigCenterX: sigX + 7.5 };
   }
@@ -914,6 +916,60 @@
     }
   }
 
+  function measureLeftTopObstruction(card) {
+    if (!card) return 0;
+    const cardRect = card.getBoundingClientRect?.();
+    if (!cardRect || cardRect.width <= 0) return 0;
+
+    const bandTop = cardRect.top - 58;
+    const bandBottom = cardRect.top + 8;
+    const maxPillStartX = cardRect.left + cardRect.width * 0.72;
+
+    const scopes = [];
+    const ib = card.closest?.('[data-testid="agent-input-box"]') || null;
+    const stopAt = ib?.parentElement || card.parentElement || null;
+    let cur = card;
+    for (let depth = 0; cur && depth < 5; depth++) {
+      const parent = cur.parentElement;
+      if (!parent || parent === D.body || parent === D.documentElement) break;
+      for (const ch of parent.children || []) {
+        if (ch === cur) break;
+        if (ch.id === STAGE_ID || ch.hidden || ch.style?.display === 'none') continue;
+        if (ch.getAttribute?.('data-testid') === 'autoscroll-viewport') continue;
+        scopes.push(ch);
+      }
+      if (parent === stopAt) break;
+      cur = parent;
+    }
+
+    let maxRightCss = 0;
+    const pillSel = 'button, [role="button"], [role="combobox"], a';
+    for (const root of scopes) {
+      const rr = root.getBoundingClientRect?.();
+      const rrBottom = rr ? (rr.bottom ?? (rr.top + rr.height)) : 0;
+      if (rr && rr.height > 0 && (rrBottom < bandTop || rr.top > bandBottom)) continue;
+      const elems = [];
+      if (root.matches?.(pillSel)) elems.push(root);
+      for (const b of root.querySelectorAll?.(pillSel) || []) elems.push(b);
+      for (const b of elems) {
+        if (b.closest?.('#' + STAGE_ID + ', [id^="agy-beautify-"], [data-ag-owned="1"]')) continue;
+        if (!isElemVisible(b)) continue;
+        const r = b.getBoundingClientRect?.();
+        if (!r || r.width <= 1 || r.height <= 1) continue;
+        const rRight = r.right ?? (r.left + r.width);
+        const rBottom = r.bottom ?? (r.top + r.height);
+        if (rBottom < bandTop || r.top > bandBottom) continue;
+        if (rRight <= cardRect.left + 2 || r.left >= maxPillStartX) continue;
+        if (r.width >= cardRect.width * 0.85) continue;
+        const relRight = rRight - cardRect.left;
+        if (relRight > maxRightCss) maxRightCss = relRight;
+      }
+    }
+
+    if (maxRightCss <= 0) return 0;
+    return Math.ceil((maxRightCss + 8) / PIXEL_SCALE);
+  }
+
   function updateStageGeometry() {
     if (!anchorEl || !canvasEl) return;
     const rect = anchorEl.getBoundingClientRect();
@@ -927,13 +983,32 @@
       if (ctx) ctx.imageSmoothingEnabled = false;
     }
 
-    jarVisible = logW >= 188;
-    jarX = 10;
+    leftObstructionLogX = measureLeftTopObstruction(anchorEl);
 
     const prevHome = state.homeX;
     state.homeX = logW - 44;
     state.maxPatrolX = state.homeX;
-    const jarSafeMin = jarVisible ? (jarX + META.jarW + SIGNAL_W + 25) : 48;
+    const lanX = state.homeX - 92;
+
+    const baseLeftX = leftObstructionLogX > 0 ? Math.max(10, leftObstructionLogX) : 10;
+    const propPairWidth = META.jarW + 7 + SIGNAL_W;
+    const fitsBeforeLantern = (baseLeftX + propPairWidth + 12) <= lanX;
+
+    if (leftObstructionLogX > 0) {
+      // Shift jar & signal post right of top-left pills (e.g. New Chat host/workspace selectors);
+      // gracefully hide only if too narrow to fit between the pills and the right-side oil lantern.
+      jarVisible = logW >= 188 && fitsBeforeLantern;
+      signalVisible = jarVisible;
+      jarX = baseLeftX;
+    } else {
+      jarVisible = logW >= 188;
+      signalVisible = logW >= 188;
+      jarX = 10;
+    }
+
+    const jarSafeMin = jarVisible
+      ? (jarX + META.jarW + SIGNAL_W + 25)
+      : (leftObstructionLogX > 0 ? (leftObstructionLogX + 20) : 48);
     state.minPatrolX = Math.min(state.homeX - 24, jarSafeMin);
 
     if (!state.initializedPos) {
@@ -2466,6 +2541,10 @@
     if (settings.hidden) return;
 
     const now = performance.now();
+    const nextObs = measureLeftTopObstruction(anchorEl);
+    if (nextObs !== leftObstructionLogX) {
+      updateStageGeometry();
+    }
     const active = D.activeElement;
     const inputBox = anchorEl?.closest('[data-testid="agent-input-box"]') || anchorEl;
     state.inputFocused = Boolean(active && inputBox && inputBox.contains(active));
@@ -4235,6 +4314,8 @@
       lastBellPlayedAt: state.lastBellPlayedAt,
       lastBellKind: state.lastBellKind,
       jarVisible,
+      jarX,
+      leftObstructionLogX,
       draggingFish: Boolean(state.drag),
       lureActive: state.lure.active,
       lureTrapped: state.lure.trapped,
