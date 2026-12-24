@@ -1,0 +1,393 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, watch } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Ensure loopback CDP traffic never routes through system HTTP proxies.
+process.env.NO_PROXY = '127.0.0.1,localhost,::1';
+process.env.no_proxy = '127.0.0.1,localhost,::1';
+delete process.env.HTTP_PROXY;
+delete process.env.HTTPS_PROXY;
+delete process.env.ALL_PROXY;
+delete process.env.http_proxy;
+delete process.env.https_proxy;
+delete process.env.all_proxy;
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const WIDGET_PATH = join(__dirname, 'cat_widget.js');
+const LOG_PATH = join(__dirname, 'daemon.log');
+const RETRY_POLL_MS = 2500;   // Fast discovery while connecting / recovering
+const STEADY_POLL_MS = 12000; // Low-overhead steady heartbeat once cleanly mounted (~80% fewer wakeups)
+const WATCH_DEBOUNCE_MS = 180;
+const TEARDOWN_EXPR = '(() => { try { window.__stationCafeCat?.destroy?.(); } catch {} return true; })()';
+
+function log(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try {
+    if (existsSync(LOG_PATH) && statSync(LOG_PATH).size > 96 * 1024) {
+      writeFileSync(LOG_PATH, line, 'utf8');
+    } else {
+      appendFileSync(LOG_PATH, line, 'utf8');
+    }
+  } catch {}
+}
+
+function getDevToolsPortFileCandidates() {
+  const home = homedir();
+  const candidates = [];
+  if (process.env.AGY_BROWSER_ACTIVE_PORT_FILE) {
+    candidates.push(process.env.AGY_BROWSER_ACTIVE_PORT_FILE);
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming');
+    candidates.push(
+      join(appData, 'Antigravity', 'DevToolsActivePort'),
+      join(appData, 'Antigravity - Insiders', 'DevToolsActivePort'),
+      join(appData, 'Antigravity IDE', 'DevToolsActivePort')
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      join(home, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'),
+      join(home, 'Library', 'Application Support', 'Antigravity - Insiders', 'DevToolsActivePort'),
+      join(home, 'Library', 'Application Support', 'Google', 'Antigravity', 'DevToolsActivePort')
+    );
+  } else {
+    const xdg = process.env.XDG_CONFIG_HOME || join(home, '.config');
+    candidates.push(
+      join(xdg, 'Antigravity', 'DevToolsActivePort'),
+      join(xdg, 'antigravity', 'DevToolsActivePort'),
+      join(home, '.config', 'Antigravity', 'DevToolsActivePort')
+    );
+  }
+  return candidates
+    .filter((p) => {
+      try { return existsSync(p); } catch { return false; }
+    })
+    .map((p) => {
+      let mtimeMs = 0;
+      try { mtimeMs = statSync(p).mtimeMs || 0; } catch {}
+      return { path: p, mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .map((x) => x.path);
+}
+
+function discoverCdpPorts() {
+  const ports = [];
+  const seen = new Set();
+  const push = (val) => {
+    const n = Number.parseInt(String(val || '').trim(), 10);
+    if (Number.isInteger(n) && n >= 1024 && n <= 65535 && !seen.has(n)) {
+      seen.add(n);
+      ports.push(n);
+    }
+  };
+
+  if (process.env.AG_CDP_PORT) push(process.env.AG_CDP_PORT);
+  for (const file of getDevToolsPortFileCandidates()) {
+    try {
+      const firstLine = readFileSync(file, 'utf8').split(/\r?\n/)[0];
+      push(firstLine);
+    } catch {}
+  }
+  for (const fallback of [9222, 9223, 9229]) push(fallback);
+  return ports;
+}
+
+function isEligibleTarget(target) {
+  if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
+  const url = String(target.url || '').trim();
+  const title = String(target.title || '').trim();
+  if (!url) return false;
+
+  const lowUrl = url.toLowerCase();
+  if (/^(?:devtools:\/\/|(?:data|about|chrome(?:-extension)?|edge|blob|plugin|agy-(?:mcp-app|browser-stream|favicon)):)/.test(lowUrl)) {
+    return false;
+  }
+  if (/^(?:untitled|launchpad)$/i.test(title) || /\/launchpad(?:\.html)?(?:[?#]|$)/i.test(lowUrl)) {
+    return false;
+  }
+  if (lowUrl.startsWith('vscode-file://') || lowUrl.startsWith('app://')) return true;
+  if (lowUrl.startsWith('file://')) {
+    return /workbench|antigravity/i.test(lowUrl) || /\bantigravity\b/i.test(title);
+  }
+  const m = /^(https?):\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/[^?#]*)?(?:[?#]|$)/i.exec(url);
+  if (!m) return false;
+  const pathname = (m[3] || '/').toLowerCase();
+  if (/^\/(?:viewer(?:\/|$)|sandbox(?:\/|$)|stream(?:\/|$)|api(?:\/|$))/.test(pathname)) return false;
+  if (/\bantigravity\b/i.test(title)) return true;
+  if (m[1].toLowerCase() === 'https' && (!title || /^127\.0\.0\.1(?::\d+)?/.test(title))) return true;
+  if (m[1].toLowerCase() === 'http' && (pathname === '/' || pathname === '/index.html')) return true;
+  return false;
+}
+
+async function listEligiblePages() {
+  for (const port of discoverCdpPorts()) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(1800),
+      });
+      if (!res.ok) continue;
+      const list = await res.json();
+      if (!Array.isArray(list)) continue;
+      const pages = list.filter(isEligibleTarget);
+      if (pages.length > 0) return { port, pages };
+    } catch {}
+  }
+  return { port: null, pages: [] };
+}
+
+class CdpSession {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.closed = false;
+    this.onLoad = null;
+    this.onClose = null;
+
+    ws.addEventListener('message', (evt) => {
+      let msg;
+      try { msg = JSON.parse(String(evt.data)); } catch { return; }
+      if (msg.method === 'Page.loadEventFired' && this.onLoad) {
+        try { this.onLoad(); } catch {}
+        return;
+      }
+      const p = msg.id && this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      clearTimeout(p.timer);
+      if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+      else p.resolve(msg.result);
+    });
+
+    const closeHandler = () => {
+      if (this.closed) return;
+      this.closed = true;
+      for (const p of this.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(new Error('CDP closed'));
+      }
+      this.pending.clear();
+      if (this.onClose) {
+        try { this.onClose(); } catch {}
+      }
+    };
+    ws.addEventListener('close', closeHandler);
+    ws.addEventListener('error', closeHandler);
+  }
+
+  static connect(wsUrl, timeoutMs = 2500) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch {}
+        reject(new Error('CDP connect timeout'));
+      }, timeoutMs);
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve(new CdpSession(ws));
+      }, { once: true });
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        reject(new Error('CDP connect error'));
+      }, { once: true });
+    });
+  }
+
+  send(method, params = {}, timeoutMs = 3500) {
+    if (this.closed) return Promise.reject(new Error('CDP closed'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP ${method} timeout`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  async evaluate(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: false,
+    });
+    return res?.result?.value;
+  }
+
+  close() {
+    this.closed = true;
+    try { this.ws.close(); } catch {}
+  }
+}
+
+let cachedWidget = { mtimeMs: 0, codeHash: '', payload: '' };
+function loadWidgetPayload() {
+  const st = statSync(WIDGET_PATH);
+  if (st.mtimeMs === cachedWidget.mtimeMs && cachedWidget.payload) {
+    return cachedWidget;
+  }
+  const raw = readFileSync(WIDGET_PATH, 'utf8');
+  const codeHash = createHash('sha256').update(raw).digest('hex').slice(0, 12);
+  const payload = raw.replace(/__SCC_CODE_HASH__/g, codeHash);
+  cachedWidget = { mtimeMs: st.mtimeMs, codeHash, payload };
+  return cachedWidget;
+}
+
+const sessions = new Map(); // targetId -> { session, lastHash }
+let stopping = false;
+let syncInFlight = false;
+let pollTimer = null;
+let watchTimer = null;
+let fsWatcher = null;
+let pendingSync = false;
+
+async function injectIntoSession(targetId, entry) {
+  if (stopping || !entry || entry.session.closed) return false;
+  try {
+    const { codeHash, payload } = loadWidgetPayload();
+    const res = await entry.session.evaluate(payload);
+    if (res?.ok && res.status === 'mounted') {
+      log(`Mounted black cat on target=${targetId} hash=${codeHash}`);
+    }
+    entry.lastHash = codeHash;
+    return true;
+  } catch (err) {
+    log(`Inject error target=${targetId}: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function scheduleNextPoll(allHealthy) {
+  if (stopping) return;
+  if (pollTimer) clearTimeout(pollTimer);
+  const delay = allHealthy ? STEADY_POLL_MS : RETRY_POLL_MS;
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    void syncOnce();
+  }, delay);
+}
+
+async function syncOnce() {
+  if (stopping) return;
+  if (syncInFlight) {
+    pendingSync = true;
+    return;
+  }
+  syncInFlight = true;
+  let allHealthy = false;
+  try {
+    const { pages } = await listEligiblePages();
+    const liveIds = new Set(pages.map((p) => p.id));
+
+    for (const [id, entry] of sessions.entries()) {
+      if (!liveIds.has(id) || entry.session.closed) {
+        entry.session.close();
+        sessions.delete(id);
+      }
+    }
+
+    const { codeHash } = loadWidgetPayload();
+    let mountedCount = 0;
+
+    for (const page of pages) {
+      let entry = sessions.get(page.id);
+      if (!entry || entry.session.closed) {
+        try {
+          const session = await CdpSession.connect(page.webSocketDebuggerUrl);
+          entry = { session, lastHash: '' };
+          sessions.set(page.id, entry);
+          session.onClose = () => {
+            if (sessions.get(page.id) === entry) sessions.delete(page.id);
+          };
+          session.onLoad = () => {
+            setTimeout(() => void injectIntoSession(page.id, entry), 400);
+          };
+          await session.send('Page.enable').catch(() => {});
+          if (await injectIntoSession(page.id, entry)) mountedCount++;
+        } catch {}
+      } else if (entry.lastHash !== codeHash) {
+        if (await injectIntoSession(page.id, entry)) mountedCount++;
+      } else {
+        // Light heartbeat: re-inject if page reloaded or widget was cleared
+        try {
+          const alive = await entry.session.evaluate('Boolean(window.__stationCafeCat?.isAlive?.())');
+          if (!alive) {
+            if (await injectIntoSession(page.id, entry)) mountedCount++;
+          } else {
+            mountedCount++;
+          }
+        } catch {}
+      }
+    }
+    allHealthy = pages.length > 0 && mountedCount === pages.length;
+  } finally {
+    syncInFlight = false;
+    if (pendingSync && !stopping) {
+      pendingSync = false;
+      void syncOnce();
+    } else {
+      scheduleNextPoll(allHealthy);
+    }
+  }
+}
+
+function startWidgetWatcher() {
+  try {
+    fsWatcher = watch(__dirname, (_eventType, filename) => {
+      if (stopping) return;
+      if (filename && filename !== 'cat_widget.js') return;
+      if (watchTimer) clearTimeout(watchTimer);
+      watchTimer = setTimeout(() => {
+        watchTimer = null;
+        if (!stopping) void syncOnce();
+      }, WATCH_DEBOUNCE_MS);
+    });
+    fsWatcher.on('error', () => {});
+  } catch (err) {
+    log(`fs.watch unavailable, falling back to timer only: ${err?.message || err}`);
+  }
+}
+
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
+  try { fsWatcher?.close(); } catch {}
+  fsWatcher = null;
+  log(`Shutting down (${signal})...`);
+  const tasks = [];
+  for (const [, entry] of sessions.entries()) {
+    tasks.push(
+      entry.session
+        .evaluate(TEARDOWN_EXPR)
+        .catch(() => {})
+        .finally(() => entry.session.close())
+    );
+  }
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((r) => setTimeout(r, 1500)),
+  ]);
+  sessions.clear();
+  process.exit(0);
+}
+
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('uncaughtException', (err) => log(`uncaughtException: ${err?.message || err}`));
+process.on('unhandledRejection', (err) => log(`unhandledRejection: ${err?.message || err}`));
+
+log('Station Cafe Cat Daemon started (12s steady heartbeat + fs.watch hot-reload)');
+startWidgetWatcher();
+void syncOnce();

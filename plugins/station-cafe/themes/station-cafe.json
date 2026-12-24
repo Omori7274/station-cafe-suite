@@ -1,0 +1,57 @@
+{
+  "id": "station-cafe",
+  "label": "深夜车站咖啡馆",
+  "mode": "dark",
+  "seeds": {
+    "background": "#151B26",
+    "foreground": "#DFD6C5",
+    "primary": "#DFA654",
+    "primaryForeground": "#1B1611",
+    "codeForeground": "#DEC092",
+    "sidebar": "#1D1C1F",
+    "card": "#242121",
+    "homeGlow": "#E2A8572E",
+    "border": "#C8A88222",
+    "cardBorder": "#D6B48926",
+    "link": "#8CA9C7",
+    "success": "#93AD80",
+    "warning": "#DFAA5D",
+    "error": "#CC7D6B",
+    "sidebarStrong": "#18171A",
+    "cardStrong": "#1F1C1D",
+    "borderStrong": "#D8B88E40",
+    "cardBorderStrong": "#E0BE924A"
+  },
+  "syntax": {
+    "comment": "#7D8696",
+    "punctuation": "#9A9288",
+    "property": "#C49374",
+    "deleted": "#CC7D6B",
+    "inserted": "#91AA7F",
+    "tag": "#C98463",
+    "constant": "#D89F5C",
+    "number": "#D89F5C",
+    "string": "#91AA7F",
+    "attrName": "#9DB6CF",
+    "builtin": "#8BA9C7",
+    "operator": "#B5A592",
+    "variable": "#DFD6C5",
+    "attrValue": "#91AA7F",
+    "keyword": "#C98463",
+    "function": "#8BA9C7",
+    "className": "#E0AC60",
+    "regex": "#7FA69B"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/station-cafe.jpg",
+      "rendering": "auto",
+      "opacity": 0.92
+    },
+    "chat": {
+      "src": "assets/station-cafe.jpg",
+      "rendering": "auto",
+      "opacity": 0.08
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "command": "node",
+  "args": [
+    "daemon.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Station Cafe Cat Daemon",
+  "description": "深夜车站黑猫店长桌宠轻量后台注入与热重载守护进程（零依赖，禁用插件时自动清理 DOM）。"
+}

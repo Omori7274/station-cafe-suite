@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <radialGradient id="lampGlow" cx="50%" cy="62%" r="44%">
+      <stop offset="0%" stop-color="#DFA654" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#C98463" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#151B26" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="#151B26" stroke="#D6B489" stroke-opacity="0.35" stroke-width="2"/>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="url(#lampGlow)"/>
+  <!-- Crescent moon -->
+  <path d="M89 31a10 10 0 1 0 11 14 8 8 0 1 1-11-14z" fill="#A9C2DC"/>
+  <!-- Stars -->
+  <circle cx="34" cy="36" r="1.6" fill="#DFD6C5" opacity="0.8"/>
+  <circle cx="46" cy="29" r="1.1" fill="#8CA9C7" opacity="0.75"/>
+  <circle cx="72" cy="32" r="1.2" fill="#DFD6C5" opacity="0.65"/>
+  <!-- Steam -->
+  <path d="M51 54c0-4 3-5 3-9" fill="none" stroke="#DFD6C5" stroke-width="2.4" stroke-linecap="round" opacity="0.82"/>
+  <path d="M61 52c0-4 3-5 3-9" fill="none" stroke="#DFA654" stroke-width="2.4" stroke-linecap="round" opacity="0.9"/>
+  <path d="M71 54c0-4 3-5 3-9" fill="none" stroke="#DFD6C5" stroke-width="2.4" stroke-linecap="round" opacity="0.72"/>
+  <!-- Coffee cup -->
+  <path d="M38 61h44v15a20 20 0 0 1-20 20h-4a20 20 0 0 1-20-20V61z" fill="#242121" stroke="#DFA654" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Cup handle -->
+  <path d="M82 66h6a8 8 0 0 1 0 16h-6" fill="none" stroke="#DFA654" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Warm coffee highlight -->
+  <line x1="45" y1="68" x2="75" y2="68" stroke="#C98463" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
+  <!-- Saucer -->
+  <line x1="34" y1="98" x2="88" y2="98" stroke="#DFD6C5" stroke-width="3" stroke-linecap="round" opacity="0.88"/>
+</svg>
