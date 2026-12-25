@@ -1,0 +1,10 @@
+node_modules/
+desktop/node_modules/
+desktop/dist/
+desktop/release/
+**/__pycache__/
+*.log
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db
