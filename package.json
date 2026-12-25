@@ -1,0 +1,19 @@
+{
+  "name": "station-cafe-desktop",
+  "version": "3.3.3",
+  "description": "深夜车站黑猫站长 · 独立高扩展 Windows 桌面伴侣（Electron + Win32 JSON-RPC Bridge + Event Bus + Plug-in Providers）",
+  "main": "src/main/index.js",
+  "scripts": {
+    "start": "electron .",
+    "build:sprites": "python scripts/build_all_sprites.py",
+    "build:bridge": "powershell -ExecutionPolicy Bypass -File scripts/build_bridge.ps1",
+    "build:exe": "powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1",
+    "pack:portable": "powershell -ExecutionPolicy Bypass -File scripts/pack_portable.ps1",
+    "test": "node test/run_all.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "rcedit": "^5.0.1"
+  },
+  "license": "MIT"
+}
