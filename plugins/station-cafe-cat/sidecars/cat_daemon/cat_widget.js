@@ -1,7 +1,7 @@
 (function mountStationCafeCat(globalObj) {
   'use strict';
 
-  const VERSION = '12.4.0';
+  const VERSION = '12.5.0';
   const CODE_HASH = '__SCC_CODE_HASH__';
   const GLOBAL_KEY = '__stationCafeCat';
   const STAGE_ID = 'station-cafe-cat-stage';
@@ -86,6 +86,7 @@
   let pollTimer = 0;
   let leftClickTimer = 0;
   let lastLeftClickAt = 0;
+  let suppressClicksUntil = 0;
 
   let cssW = 480;
   let logW = Math.round(cssW / PIXEL_SCALE);
@@ -184,6 +185,8 @@
     inputFocused: false,
     streaming: false,
     streamingSince: 0,
+    streamingConvKey: '',
+    pendingDoneAt: 0,
     waitingReview: false,
     doneUntil: 0,
     tokPerSec: 0,
@@ -454,21 +457,78 @@
     return k === 'empty_jar_sad' || k === 'relight' || k === 'coffee_sniff' || k === 'steam_bat';
   }
 
-  function detectConversationKey(card) {
+  let nativeTelemetry = {
+    source: 'antigravity-native',
+    conversationId: '',
+    isNewConversation: false,
+    contextDetected: false,
+    contextPct: 0,
+    usedContext: 0,
+    maxContext: 0,
+    tokPerSec: 0,
+    modelName: '',
+    compacted: false,
+    hasPendingWork: false,
+    groups: [],
+    quotaOk: false,
+    quotaFetchedAt: 0,
+    receivedAt: 0,
+  };
+
+  function readReactFiberProp(el, predicate) {
+    if (!el || typeof el !== 'object') return null;
+    try {
+      const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+      if (!key) return null;
+      let node = el[key];
+      let hops = 0;
+      while (node && hops < 40) {
+        const props = node.memoizedProps;
+        if (props && typeof props === 'object') {
+          const hit = predicate(props);
+          if (hit !== undefined && hit !== null && hit !== '') return hit;
+        }
+        node = node.return;
+        hops++;
+      }
+    } catch {}
+    return null;
+  }
+
+  function readActiveConversationId(card) {
     const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
     const domCid =
       conv?.getAttribute?.('data-cascade-id') ||
       conv?.closest?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id') ||
       '';
-    if (domCid && String(domCid).trim()) return `cid:${String(domCid).trim().toLowerCase()}`;
+    if (domCid && /^[0-9a-f-]{36}$/i.test(String(domCid).trim())) {
+      return String(domCid).trim().toLowerCase();
+    }
+    const pathname = String(W.location?.pathname || '');
+    const m = /\/c\/([0-9a-f-]{36})/i.exec(pathname);
+    if (m) return m[1].toLowerCase();
+    const fiberCid = readReactFiberProp(card || conv, (p) =>
+      typeof p.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(p.conversationId)
+        ? p.conversationId.toLowerCase()
+        : null
+    );
+    return fiberCid || '';
+  }
+
+  function detectConversationKey(card) {
+    const cid = readActiveConversationId(card);
+    if (cid) return `cid:${cid}`;
+    const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
+    const shortCid = conv?.getAttribute?.('data-cascade-id') || '';
+    if (shortCid && String(shortCid).trim()) return `cid:${String(shortCid).trim().toLowerCase()}`;
     const pathname = String(W.location?.pathname || '');
     const m = /\/c\/([0-9a-f-]{8,})/i.exec(pathname);
     if (m) return `url:${m[1].toLowerCase()}`;
-    return '';
+    return 'new';
   }
 
   function getDesiredSignalAspect() {
-    // Hold current lamp aspect when metrics temporarily disappear (e.g. Prism '—' placeholder / reload)
+    // Hold current lamp aspect when metrics temporarily disappear during reload/transition
     if (!state.contextDetected) return state.displayedSignalAspect;
     if (state.contextPct >= settings.redThreshold) return 'red';
     if (state.contextPct >= settings.amberThreshold) return 'amber';
@@ -1212,7 +1272,7 @@
       restorePillEl.setAttribute('data-ag-ext-plugin', '1');
       restorePillEl.setAttribute('data-ag-no-i18n', '');
       restorePillEl.setAttribute('data-agi18n-ignore', 'true');
-      restorePillEl.textContent = '🐱 唤回黑猫站长';
+      restorePillEl.textContent = '唤回黑猫站长';
       restorePillEl.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1638,12 +1698,14 @@
 
     // 7. Footer: Hide pet cleanly (with 1-click restore pill!)
     const foot = mk('div', 'scc-set-foot');
-    const srcLabel = state.contextSource === 'obsidian-prism' ? ' (Prism)' : state.contextSource === 'agy-beautify' ? ' (Beautify)' : '';
     const qParts = [];
     if (state.fiveHourDetected) qParts.push(`5h:${state.fiveHourPct}%`);
     if (state.weeklyDetected) qParts.push(`周:${state.weeklyPct}%`);
     const qSuffix = qParts.length ? ` · ${qParts.join(' ')}` : '';
-    foot.appendChild(mk('span', '', state.contextDetected ? `上下文监控：${state.contextPct}%${srcLabel}${qSuffix}` : `监控面板：未检测到${qSuffix}`));
+    const ctxText = state.contextDetected
+      ? `上下文：${state.contextPct}%${qSuffix}`
+      : (qParts.length ? `原生额度：${qParts.join(' ')}` : '原生遥测：等待会话');
+    foot.appendChild(mk('span', '', ctxText));
     const btnHide = mk('button', 'scc-set-btn', '临时隐藏桌宠');
     btnHide.type = 'button';
     btnHide.addEventListener('click', (e) => { e.stopPropagation(); applySettingsPatch({ hidden: true }); });
@@ -2187,6 +2249,12 @@
   function cancelFishDrag() {
     if (!state.drag) return;
     state.drag = null;
+    suppressClicksUntil = performance.now() + 360;
+    if (leftClickTimer) {
+      clearTimeout(leftClickTimer);
+      leftClickTimer = 0;
+      lastLeftClickAt = 0;
+    }
     if (dragFishEl) dragFishEl.style.display = 'none';
     if (state.act === 'beg') {
       setAct('sit');
@@ -2340,6 +2408,12 @@
 
   function handleWindowClickCapture(e) {
     if (destroyed || settings.hidden || state.drag || isOverModalOverlay(e.target) || isEventInSettingsUi(e.target)) return;
+    if (performance.now() < suppressClicksUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      return;
+    }
     if (e.button !== undefined && e.button !== 0) return;
     const sr = getStageRect();
     if (!sr) return;
@@ -2566,6 +2640,12 @@
     const d = state.drag;
     const pos = clientToStageLogical(e.clientX ?? d.clientX, e.clientY ?? d.clientY);
     state.drag = null;
+    suppressClicksUntil = performance.now() + 360;
+    if (leftClickTimer) {
+      clearTimeout(leftClickTimer);
+      leftClickTimer = 0;
+      lastLeftClickAt = 0;
+    }
     if (dragFishEl) dragFishEl.style.display = 'none';
 
     if (!d.moved) {
@@ -2625,25 +2705,6 @@
     }
   }
 
-  const PRISM_PULSE_SEL = '#ag-prism-pulse-bar, [data-ag-prism-pulse-bar="true"], [data-ag-prism-fallback="1"], #ag-pulse-status-bar, [data-ag-pulse-bar="true"]';
-  const PRISM_SIDE_SEL = '[data-side-panel-body], [data-testid="side-question-panel"], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-content"]';
-
-  function parsePctText(raw) {
-    if (!raw) return null;
-    const m = /(\d+(?:\.\d+)?)\s*%/.exec(String(raw));
-    if (!m) return null;
-    const n = Number.parseFloat(m[1]);
-    return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
-  }
-
-  function parseTpsText(raw) {
-    if (!raw) return 0;
-    const m = /(\d+(?:\.\d+)?)/.exec(String(raw));
-    if (!m) return 0;
-    const n = Number.parseFloat(m[1]);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }
-
   function parseResetTimestampMs(raw) {
     if (raw == null || raw === '') return 0;
     if (typeof raw === 'number') {
@@ -2652,28 +2713,6 @@
     }
     const parsed = Date.parse(String(raw));
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }
-
-  function parseCountdownMs(raw) {
-    if (!raw) return null;
-    const s = String(raw).trim();
-    if (!s || s === '—' || s === '-') return null;
-    if (/即将刷新|即将重置|refreshing|resetting|soon|now/i.test(s)) return 0;
-    let totalMs = 0;
-    let matched = false;
-    const re = /(\d+(?:\.\d+)?)\s*(d|days?|天|h|hrs?|hours?|小时|时|m|mins?|minutes?|分钟|分|s|secs?|seconds?|秒)/gi;
-    let m;
-    while ((m = re.exec(s)) !== null) {
-      const val = Number.parseFloat(m[1]);
-      if (!Number.isFinite(val)) continue;
-      const unit = m[2].toLowerCase();
-      if (unit.startsWith('d') || unit === '天') totalMs += val * 86400000;
-      else if (unit.startsWith('h') || unit === '小时' || unit === '时') totalMs += val * 3600000;
-      else if (unit.startsWith('m') || unit === '分钟' || unit === '分') totalMs += val * 60000;
-      else if (unit.startsWith('s') || unit === '秒') totalMs += val * 1000;
-      matched = true;
-    }
-    return matched ? Math.round(totalMs) : null;
   }
 
   function parseModelBrandAndEffort(rawLabel, explicitEffort = '') {
@@ -2704,11 +2743,10 @@
     const attrLabel = el.getAttribute?.('data-model-label');
     if (attrLabel && String(attrLabel).trim()) return String(attrLabel).trim();
     const raw = String(el.textContent || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
-    // Strip leading short crystal badges like "10Ne " if textContent concatenated them
     return raw.replace(/^\d{1,2}[A-Z][a-z]?\s+/, '').trim();
   }
 
-  function readModelAndEffort(card, prismSnap, prismBar) {
+  function readModelAndEffort(card) {
     let rawLabel = '';
     let explicitEffort = '';
 
@@ -2721,11 +2759,18 @@
       null;
 
     if (trigger) {
-      rawLabel = extractCleanTriggerText(trigger);
-      const effBadge = trigger.querySelector?.('[data-ag-cs-effort]');
-      if (effBadge) {
-        explicitEffort = effBadge.getAttribute?.('data-ag-cs-effort') || effBadge.textContent || '';
-      }
+      // 1. Prefer native Antigravity React selector state when present, then clean DOM text
+      const fiberModel = readReactFiberProp(trigger, (p) => {
+        const cand = p.value && typeof p.value === 'object' ? p.value : p;
+        const sm = cand.selectedModel;
+        if (typeof sm === 'string' && sm.trim()) return sm.trim();
+        if (sm && typeof sm === 'object') {
+          const lbl = sm.label || sm.displayName || sm.name || '';
+          if (lbl) return String(lbl).trim();
+        }
+        return null;
+      });
+      rawLabel = fiberModel || extractCleanTriggerText(trigger);
     }
 
     const effBar =
@@ -2733,29 +2778,14 @@
       conv?.querySelector?.('[data-testid="orchestrator-effort-bar"]') ||
       D.querySelector?.('[data-testid="orchestrator-effort-bar"]') ||
       null;
-    if (effBar && !explicitEffort) {
+    if (effBar) {
       const activeEff = effBar.querySelector?.('[aria-pressed="true"], [data-state="on"], [data-active="true"]');
       if (activeEff) explicitEffort = activeEff.getAttribute?.('data-effort') || activeEff.textContent || '';
     }
 
-    if (!rawLabel) {
-      rawLabel = String(
-        prismSnap?.speed?.context?.selectedModel ||
-        prismSnap?.speed?.context?.model ||
-        prismSnap?.speed?.model ||
-        ''
-      ).trim();
-    }
-    if (!rawLabel && prismBar?.shadowRoot) {
-      const mNode = prismBar.shadowRoot.getElementById?.('context-model') || prismBar.shadowRoot.querySelector?.('#context-model');
-      const txt = String(mNode?.textContent || '').trim();
-      if (txt && txt !== '—' && txt !== '-') rawLabel = txt;
-    }
-    if (!rawLabel) {
-      try {
-        const dbgModel = W.__agCsPulseBridgeInst?.getDebugState?.()?.model;
-        if (dbgModel) rawLabel = String(dbgModel).trim();
-      } catch {}
+    // 2. Fallback to native Antigravity conversation SQLite model metadata
+    if (!rawLabel && nativeTelemetry.modelName) {
+      rawLabel = String(nativeTelemetry.modelName).trim();
     }
 
     if (!rawLabel || rawLabel === '—' || rawLabel === '-') {
@@ -2772,7 +2802,7 @@
 
   function readQuotaWindowObj(b, nowWall) {
     if (!b || typeof b !== 'object' || b.available === false || b.disabled) return null;
-    const resetAtMs = parseResetTimestampMs(b.resetAt ?? b.resetTime);
+    const resetAtMs = parseResetTimestampMs(b.resetAtMs ?? b.resetAt ?? b.resetTime);
     if (b.expired || (resetAtMs > 0 && resetAtMs <= nowWall)) {
       return { pct: 100, resetAtMs, etaMs: 0, expired: true };
     }
@@ -2791,7 +2821,7 @@
       g.windows?.['5h']?.id || g.fiveHour?.id,
       g.windows?.weekly?.id || g.weekly?.id,
     ].filter(Boolean).join(' ');
-    if (/claude|opus|sonnet|haiku|anthropic/i.test(text)) return 'claude';
+    if (/claude|opus|sonnet|haiku|anthropic|3p-/i.test(text)) return 'claude';
     if (/gemini|google|neon|carbon|hydrogen|helium|orchestrator|wtu/i.test(text)) return 'gemini';
     return 'other';
   }
@@ -2800,15 +2830,15 @@
     if (!Array.isArray(groups) || !groups.length) return null;
     const list = groups.filter((g) => g && typeof g === 'object');
     if (!list.length) return null;
-    try {
-      const viaCore = W.__agCsUsageCore?.chooseQuotaGroup?.(list, modelLabel);
-      if (viaCore) return viaCore;
-    } catch {}
-    try {
-      const viaSkin = W.__agPrismCapsuleSkin?.resolveQuotaGroup?.(list, modelLabel, W);
-      if (viaSkin) return viaSkin;
-    } catch {}
     const ms = String(modelLabel || '').toLowerCase();
+    // Exact token match against native group description (e.g. "Models within this group: Gemini Neon, ...")
+    if (ms) {
+      const modelCore = ms.replace(/\s*(?:\([^)]*\)|高|中|低|超高|high|medium|low|xhigh)\s*/gi, ' ').replace(/\s+/g, ' ').trim();
+      if (modelCore.length >= 4) {
+        const byDesc = list.find((g) => String(g.description || '').toLowerCase().includes(modelCore));
+        if (byDesc) return byDesc;
+      }
+    }
     const byKind = (k) => list.find((g) => classifyQuotaGroupKind(g) === k);
     if (/claude|opus|sonnet|haiku|anthropic/.test(ms)) {
       const cl = byKind('claude');
@@ -2820,228 +2850,42 @@
     return list.find((g) => (g.windows?.['5h'] || g.fiveHour || g.windows?.weekly || g.weekly)) || byKind('gemini') || list[0];
   }
 
-  function parseQuotaDomNode(sr, selectors, nowWall) {
-    if (!sr) return null;
-    for (const sel of selectors) {
-      const node = sel.startsWith('#') ? (sr.getElementById?.(sel.slice(1)) || sr.querySelector?.(sel)) : sr.querySelector?.(sel);
-      if (!node) continue;
-      const parentChip = node.closest?.('button, .chip') || node.parentElement;
-      const combined = `${node.textContent || ''} ${node.getAttribute?.('title') || ''} ${parentChip?.getAttribute?.('title') || ''} ${parentChip?.getAttribute?.('aria-label') || ''}`;
-      const pct = parsePctText(combined);
-      if (pct !== null) {
-        const etaMs = parseCountdownMs(combined);
-        return {
-          pct,
-          resetAtMs: etaMs !== null ? nowWall + etaMs : 0,
-          etaMs,
-          expired: etaMs === 0,
-        };
-      }
-    }
-    return null;
-  }
-
-  function readQuotaMetrics(prismBar, prismSnap, modelLabel) {
+  function readQuotaMetrics(modelLabel) {
     const nowWall = Date.now();
-    let groups = Array.isArray(prismSnap?.groups) ? prismSnap.groups : null;
-    if ((!groups || !groups.length) && W.__agPrismMetricsLast && typeof W.__agPrismMetricsLast.values === 'function') {
-      try {
-        for (const cached of W.__agPrismMetricsLast.values()) {
-          if (Array.isArray(cached?.groups) && cached.groups.length) {
-            groups = cached.groups;
-            break;
-          }
-        }
-      } catch {}
-    }
-
+    const groups = Array.isArray(nativeTelemetry.groups) ? nativeTelemetry.groups : [];
     let fiveHour = null;
     let weekly = null;
     let quotaGroup = '';
 
-    if (groups && groups.length) {
+    if (groups.length) {
       const grp = resolveActiveQuotaGroup(groups, modelLabel);
       if (grp) {
-        quotaGroup = String(grp.id || grp.groupId || classifyQuotaGroupKind(grp) || 'default');
+        quotaGroup = String(grp.id || grp.name || classifyQuotaGroupKind(grp) || 'default');
         fiveHour = readQuotaWindowObj(grp.windows?.['5h'] || grp.fiveHour, nowWall);
         weekly = readQuotaWindowObj(grp.windows?.weekly || grp.weekly, nowWall);
-      }
-    }
-
-    const sr = prismBar?.shadowRoot || null;
-    if (sr) {
-      if (!fiveHour) {
-        fiveHour = parseQuotaDomNode(sr, ['#five-balance', '#context-five-quota', '[data-window="5h"] .pv-qval'], nowWall);
-      }
-      if (!weekly) {
-        weekly = parseQuotaDomNode(sr, ['#week-balance', '#context-week-quota', '[data-window="weekly"] .pv-qval'], nowWall);
-      }
-      if (!quotaGroup && (fiveHour || weekly)) {
-        const chipTitle = String(
-          sr.querySelector?.('[data-card="five"]')?.getAttribute?.('title') ||
-          sr.querySelector?.('[data-card="week"]')?.getAttribute?.('title') ||
-          modelLabel || ''
-        );
-        quotaGroup = /claude|anthropic|gpt|openai/i.test(chipTitle) ? 'claude' : /gemini|neon|carbon|hydrogen|orchestrator/i.test(chipTitle) ? 'gemini' : 'dom';
       }
     }
 
     return { fiveHour, weekly, quotaGroup };
   }
 
-  function findObsidianPrismPulseBar(card) {
-    const conv = card?.closest?.('[data-testid="conversation-view"]') || D.querySelector?.('[data-testid="conversation-view"]') || null;
-    const cardInSide = Boolean(card?.closest?.(PRISM_SIDE_SEL));
-    const isUsable = (bar) => {
-      if (!bar || bar.isConnected === false || bar.hidden === true) return false;
-      if (bar.getAttribute?.('data-ag-prism-hidden') === '1' || bar.getAttribute?.('data-layout') === 'blocked') return false;
-      if (bar.style?.display === 'none') return false;
-      if (!cardInSide && bar.closest?.(PRISM_SIDE_SEL)) return false;
-      const bConv = bar.closest?.('[data-testid="conversation-view"]');
-      if (conv && bConv && bConv !== conv) return false;
-      return true;
-    };
-    if (conv) {
-      for (const bar of conv.querySelectorAll?.(PRISM_PULSE_SEL) || []) {
-        if (isUsable(bar)) return bar;
-      }
-    }
-    const byId = D.getElementById?.('ag-prism-pulse-bar');
-    if (isUsable(byId)) return byId;
-    for (const bar of D.querySelectorAll?.(PRISM_PULSE_SEL) || []) {
-      if (isUsable(bar)) return bar;
-    }
-    return null;
-  }
-
-  function readObsidianPrismMetrics(card) {
-    let tokPerSec = 0;
-    let contextPct = 0;
-    let contextDetected = false;
-    let snap = null;
-
-    const bar = findObsidianPrismPulseBar(card);
-    if (bar) {
-      try {
-        const s = W.__agPrismTelemetry?.getSnapshotForBar?.(bar);
-        if (s && !s.offline && !s.stale) {
-          snap = s;
-          const ctxObj = snap.speed?.context || snap.context;
-          const frac = ctxObj?.usedFraction;
-          if (Number.isFinite(frac) && (frac > 0 || Number(ctxObj?.maxTokens) > 0 || ctxObj?.usedTokens != null)) {
-            contextPct = Math.min(100, Math.max(0, Math.round(frac * 100)));
-            contextDetected = true;
-          }
-          const spd = Number(snap.speed?.latestTps ?? snap.speed?.tps);
-          if (Number.isFinite(spd) && spd > 0) tokPerSec = spd;
-        }
-      } catch {}
-
-      const sr = bar.shadowRoot;
-      if (sr) {
-        if (!contextDetected) {
-          const pctNode = sr.getElementById?.('context-percent') || sr.querySelector?.('#context-percent');
-          const vialNode = sr.querySelector?.('[data-ag-pulse-vial-pct]');
-          let parsed = parsePctText(pctNode?.textContent);
-          if (parsed === null) parsed = parsePctText(vialNode?.textContent);
-          if (parsed === null && !pctNode && !vialNode) {
-            const fillNode = sr.getElementById?.('context-fill') || sr.querySelector?.('#context-fill');
-            parsed = parsePctText(fillNode?.style?.width);
-          }
-          if (parsed !== null) {
-            contextPct = parsed;
-            contextDetected = true;
-          }
-        }
-        if (tokPerSec <= 0) {
-          const rateNode =
-            sr.getElementById?.('latest-rate') ||
-            sr.querySelector?.('#latest-rate') ||
-            sr.getElementById?.('tps') ||
-            sr.querySelector?.('#tps') ||
-            sr.querySelector?.('[data-ag-pulse-vial-rate]');
-          const spd = parseTpsText(rateNode?.textContent);
-          if (spd > 0) tokPerSec = spd;
-        }
-      }
-    }
-
-    if (!contextDetected || tokPerSec <= 0) {
-      try {
-        const dbg = W.__agCsPulseBridgeInst?.getDebugState?.();
-        if (dbg && dbg.attached) {
-          if (!contextDetected) {
-            const frac = dbg.usedFraction;
-            if (Number.isFinite(frac) && (frac > 0 || Number(dbg.maxTokens) > 0 || dbg.usedTokens != null)) {
-              contextPct = Math.min(100, Math.max(0, Math.round(frac * 100)));
-              contextDetected = true;
-            }
-          }
-          if (tokPerSec <= 0) {
-            const spd = Number(dbg.latestTps ?? dbg.tps);
-            if (Number.isFinite(spd) && spd > 0) tokPerSec = spd;
-          }
-        }
-      } catch {}
-    }
-
-    return { tokPerSec, contextPct, contextDetected, bar, snap };
-  }
-
-  function readBeautifyMetrics() {
-    let tokPerSec = 0;
-    let contextPct = 0;
-    let contextDetected = false;
-    const dock = D.getElementById('agy-beautify-sidebar-dock');
-    const sr = dock?.shadowRoot;
-    if (sr) {
-      const spdEl = sr.querySelector('.spd-val, .mini-spd');
-      if (spdEl) tokPerSec = parseTpsText(spdEl.textContent);
-      const pctEl = sr.getElementById('dkPctVal') || sr.getElementById('dkMiniCmp');
-      if (pctEl) {
-        const parsed = parsePctText(`${pctEl.textContent || ''} ${pctEl.getAttribute?.('title') || ''}`);
-        if (parsed !== null) {
-          contextPct = parsed;
-          contextDetected = true;
-        }
-      }
-    }
-    return { tokPerSec, contextPct, contextDetected };
-  }
-
   function readHostMetrics(card) {
-    const prism = readObsidianPrismMetrics(card);
-    const model = readModelAndEffort(card, prism.snap, prism.bar);
-    const quota = readQuotaMetrics(prism.bar, prism.snap, model.modelName);
+    const model = readModelAndEffort(card);
+    const quota = readQuotaMetrics(model.modelName);
+    const activeCid = readActiveConversationId(card);
+    const teleCid = String(nativeTelemetry.conversationId || '').toLowerCase();
+    const isNewConversation = !activeCid || (teleCid === activeCid && Boolean(nativeTelemetry.isNewConversation));
+    const cidMatches = Boolean(activeCid && teleCid && activeCid === teleCid);
+    const contextDetected = cidMatches && Boolean(nativeTelemetry.contextDetected);
+    const contextPct = contextDetected ? Math.min(100, Math.max(0, Math.round(Number(nativeTelemetry.contextPct) || 0))) : 0;
+    const tokPerSec = cidMatches && Number.isFinite(Number(nativeTelemetry.tokPerSec)) ? Math.max(0, Number(nativeTelemetry.tokPerSec)) : 0;
 
-    if (prism.contextDetected) {
-      let tokPerSec = prism.tokPerSec;
-      if (tokPerSec <= 0) tokPerSec = readBeautifyMetrics().tokPerSec;
-      return {
-        tokPerSec,
-        contextPct: prism.contextPct,
-        contextDetected: true,
-        contextSource: 'obsidian-prism',
-        ...model,
-        ...quota,
-      };
-    }
-    const beautify = readBeautifyMetrics();
-    if (beautify.contextDetected) {
-      return {
-        tokPerSec: prism.tokPerSec || beautify.tokPerSec,
-        contextPct: beautify.contextPct,
-        contextDetected: true,
-        contextSource: 'agy-beautify',
-        ...model,
-        ...quota,
-      };
-    }
     return {
-      tokPerSec: prism.tokPerSec || beautify.tokPerSec,
-      contextPct: 0,
-      contextDetected: false,
-      contextSource: null,
+      tokPerSec,
+      contextPct,
+      contextDetected,
+      isNewConversation,
+      contextSource: contextDetected ? 'antigravity-native' : null,
       ...model,
       ...quota,
     };
@@ -3076,6 +2920,45 @@
       const spinSel = '[data-testid="status-loading-spinner"], [data-testid="agent-loading"], [data-testid*="subagent"] .animate-spin, [data-testid*="background-task"] .animate-spin';
       for (const el of conv.querySelectorAll(spinSel)) {
         if (el.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], #' + STAGE_ID)) continue;
+        if (isElemVisible(el)) return true;
+      }
+    }
+
+    // Detect Antigravity live "Waiting for N background task(s)/subagent(s)" queue banner &
+    // tail "Working..." / "Thinking..." status lines (which remain visible even when Stop button hides!).
+    const excludeBodySel = '[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], [data-testid="planner-response-text"], [data-testid="user-message"], .prose, pre, code, textarea, input, #' + STAGE_ID;
+    const waitingBgRe = /正在等待\s*\d+\s*(?:个)?\s*(?:background\s*task|后台任务|subagent|子代理)|waiting\s+for\s+\d+\s*(?:background\s*task|subagent)/i;
+    const liveStatusRe = /^(?:[.…·•\s]*)?(?:正在工作|正在思考|思考中|处理中|生成中|working|thinking|generating)(?:[.…\s]*)$/i;
+
+    // 1. Check composer & queued-message wrapper right above the input box
+    const queueRoot = inputBox.parentElement?.parentElement || inputBox.parentElement || inputBox;
+    if (queueRoot && typeof queueRoot.querySelectorAll === 'function') {
+      const qNodes = queueRoot.querySelectorAll('div, span, p');
+      const qLimit = Math.min(qNodes.length, 64);
+      for (let i = 0; i < qLimit; i++) {
+        const el = qNodes[i];
+        if (el.children && el.children.length > 3) continue;
+        const txt = (el.textContent || '').trim();
+        if (!txt || txt.length > 220) continue;
+        if (!waitingBgRe.test(txt)) continue;
+        if (el.closest?.(excludeBodySel)) continue;
+        if (isElemVisible(el)) return true;
+      }
+    }
+
+    // 2. Check only the tail of conversation-view for active "... 正在工作" / "正在思考" / waiting indicators
+    if (conv && typeof conv.querySelectorAll === 'function') {
+      const allNodes = conv.querySelectorAll('div, span, p, button');
+      const startIdx = Math.max(0, allNodes.length - 48);
+      for (let i = allNodes.length - 1; i >= startIdx; i--) {
+        const el = allNodes[i];
+        if (el.children && el.children.length > 2) continue;
+        const txt = (el.textContent || '').trim();
+        if (!txt || txt.length > 220) continue;
+        const isWait = waitingBgRe.test(txt);
+        const isLive = !isWait && txt.length <= 28 && liveStatusRe.test(txt);
+        if (!isWait && !isLive) continue;
+        if (el.closest?.(excludeBodySel)) continue;
         if (isElemVisible(el)) return true;
       }
     }
@@ -3353,10 +3236,12 @@
 
   function pollHostState() {
     if (destroyed || D.hidden) return;
+    const prevAnchor = anchorEl;
     if (!ensureMounted()) return;
     if (settings.hidden) return;
 
     const now = performance.now();
+    const anchorChanged = Boolean(prevAnchor && anchorEl && prevAnchor !== anchorEl);
     const nextObs = measureLeftTopObstruction(anchorEl);
     if (nextObs !== leftObstructionLogX) {
       updateStageGeometry();
@@ -3365,30 +3250,12 @@
     const inputBox = anchorEl?.closest('[data-testid="agent-input-box"]') || anchorEl;
     state.inputFocused = Boolean(active && inputBox && inputBox.contains(active));
 
-    const prevStreaming = state.streaming;
-    const prevWaiting = state.waitingReview;
-    const nowStreaming = detectStreaming(anchorEl);
-    state.waitingReview = detectWaitingReview(anchorEl);
-
-    if (state.waitingReview && !prevWaiting) {
-      playStationBell('waiting');
-    }
-
-    if (nowStreaming && !prevStreaming) {
-      state.streamingSince = now;
-      state.doneUntil = 0;
-    } else if (!nowStreaming && prevStreaming) {
-      if (now - state.streamingSince >= 900 && !state.waitingReview && !pretendSleep) {
-        state.doneUntil = now + 7000;
-        playStationBell('done');
-      }
-      state.streamingSince = 0;
-    }
-    state.streaming = nowStreaming;
-
     const nextConvKey = detectConversationKey(anchorEl);
-    if (nextConvKey && state.conversationKey && nextConvKey !== state.conversationKey) {
-      state.conversationKey = nextConvKey;
+    const convChanged = Boolean(
+      anchorChanged || (nextConvKey && state.conversationKey && nextConvKey !== state.conversationKey)
+    );
+    if (convChanged) {
+      if (nextConvKey) state.conversationKey = nextConvKey;
       state.signalInitialized = false;
       state.convSwitchedAt = now;
       state.pendingSignalAspect = null;
@@ -3396,6 +3263,59 @@
       if (state.propTask?.kind === 'signal_switch') cancelPropTask();
     } else if (nextConvKey && !state.conversationKey) {
       state.conversationKey = nextConvKey;
+    }
+
+    const prevStreaming = state.streaming;
+    const prevWaiting = state.waitingReview;
+    const activeCidNow = readActiveConversationId(anchorEl);
+    const teleCidNow = String(nativeTelemetry.conversationId || '').toLowerCase();
+    const nativePendingWork = Boolean(
+      activeCidNow && teleCidNow && activeCidNow === teleCidNow && nativeTelemetry.hasPendingWork
+    );
+    const nowStreaming = detectStreaming(anchorEl) || nativePendingWork;
+    const nowWaiting = detectWaitingReview(anchorEl);
+    state.waitingReview = nowWaiting;
+
+    if (convChanged) {
+      // Switched conversations (or composer re-mounted): align silently without false completion bell!
+      state.streaming = nowStreaming;
+      state.streamingSince = nowStreaming ? now : 0;
+      state.streamingConvKey = nowStreaming ? (state.conversationKey || '') : '';
+      state.pendingDoneAt = 0;
+      state.doneUntil = 0;
+    } else {
+      if (nowWaiting && !prevWaiting) {
+        playStationBell('waiting');
+      }
+
+      if (nowStreaming) {
+        if (!prevStreaming && !state.streamingSince) {
+          state.streamingSince = now;
+          state.streamingConvKey = state.conversationKey || '';
+        }
+        state.pendingDoneAt = 0;
+        state.doneUntil = 0;
+        state.streaming = true;
+      } else {
+        if (prevStreaming && !state.pendingDoneAt) {
+          state.pendingDoneAt = now;
+        }
+        // Require a 2.6s quiet confirmation when nativeTelemetry is active so background tasks /
+        // subagents picked up by the 2.5s SQLite poll never trigger premature mid-task bells!
+        const hasLiveTele = Boolean(activeCidNow && teleCidNow && activeCidNow === teleCidNow && nativeTelemetry.receivedAt > 0);
+        const confirmDelayMs = hasLiveTele ? 2600 : 0;
+        if (state.pendingDoneAt > 0 && (now - state.pendingDoneAt) >= confirmDelayMs) {
+          const sameConv = !state.streamingConvKey || !state.conversationKey || state.streamingConvKey === state.conversationKey;
+          if (sameConv && state.streamingSince > 0 && (state.pendingDoneAt - state.streamingSince) >= 900 && !nowWaiting && !pretendSleep) {
+            state.doneUntil = now + 7000;
+            playStationBell('done');
+          }
+          state.streamingSince = 0;
+          state.streamingConvKey = '';
+          state.pendingDoneAt = 0;
+        }
+        state.streaming = false;
+      }
     }
 
     const metrics = readHostMetrics(anchorEl);
@@ -3419,6 +3339,7 @@
       if (!state.signalInitialized) {
         // Silent alignment on initial load OR immediately after switching conversations
         state.signalInitialized = true;
+        state.convSwitchedAt = 0;
         state.displayedSignalAspect = desired;
         state.pendingSignalAspect = null;
         state.pendingSignalSince = 0;
@@ -3436,8 +3357,14 @@
         state.pendingSignalAspect = null;
         state.pendingSignalSince = 0;
       }
+    } else if (metrics.isNewConversation) {
+      // Fresh empty conversation: align signal lamp silently back to green
+      state.signalInitialized = true;
+      state.displayedSignalAspect = 'green';
+      state.pendingSignalAspect = null;
+      state.pendingSignalSince = 0;
     } else {
-      // Metrics temporarily unavailable (e.g. Prism '—' placeholder): hold current lamp aspect & reset debounce
+      // Metrics temporarily unavailable while waiting for native snapshot: hold current lamp aspect
       state.pendingSignalAspect = null;
       state.pendingSignalSince = 0;
     }
@@ -5467,11 +5394,78 @@
     }
   }
 
+  function setNativeTelemetry(payload) {
+    if (destroyed || !payload || typeof payload !== 'object') return false;
+    nativeTelemetry = {
+      source: 'antigravity-native',
+      conversationId: String(payload.conversationId || '').toLowerCase(),
+      isNewConversation: Boolean(payload.isNewConversation),
+      contextDetected: Boolean(payload.contextDetected),
+      contextPct: Number.isFinite(Number(payload.contextPct)) ? Math.min(100, Math.max(0, Math.round(Number(payload.contextPct)))) : 0,
+      usedContext: Number(payload.usedContext) || 0,
+      maxContext: Number(payload.maxContext) || 0,
+      tokPerSec: Number.isFinite(Number(payload.tokPerSec)) ? Math.max(0, Number(payload.tokPerSec)) : 0,
+      modelName: String(payload.modelName || '').trim(),
+      compacted: Boolean(payload.compacted),
+      hasPendingWork: Boolean(payload.hasPendingWork),
+      groups: Array.isArray(payload.groups) ? payload.groups : [],
+      quotaOk: Boolean(payload.quotaOk),
+      quotaFetchedAt: Number(payload.quotaFetchedAt) || Date.now(),
+      receivedAt: Date.now(),
+    };
+    if (!state.pausedByVisibility) {
+      pollHostState();
+    }
+    return true;
+  }
+
+  function getHostProbe() {
+    return {
+      alive: !destroyed,
+      visible: !D.hidden,
+      hiddenByUser: Boolean(settings.hidden),
+      pretendSleep: Boolean(pretendSleep),
+      focusTimer: {
+        active: Boolean(state.focusTimer.active),
+        startedAt: Number(state.focusTimer.startedAt) || 0,
+        durationMs: Number(state.focusTimer.durationMs) || (settings.focusMinutes * 60000),
+        ended: Boolean(state.focusTimer.ended),
+      },
+      convId: readActiveConversationId(anchorEl),
+      streaming: state.streaming,
+      waitingReview: state.waitingReview,
+      quota: {
+        group: state.quotaGroup,
+        fiveHour: state.fiveHourDetected ? { pct: state.fiveHourPct, resetAtMs: state.fiveHourResetAt } : null,
+        weekly: state.weeklyDetected ? { pct: state.weeklyPct, resetAtMs: state.weeklyResetAt } : null,
+      },
+    };
+  }
+
+  function syncFromDesktop(sync) {
+    if (destroyed || !sync || typeof sync !== 'object') return false;
+    if (typeof sync.pretendSleep === 'boolean' && sync.pretendSleep !== pretendSleep) {
+      togglePretendSleep(performance.now(), true);
+    }
+    if (sync.focusResetAt && Number(sync.focusResetAt) > (state.focusTimer.startedAt || 0) && settings.focusTimerEnabled) {
+      state.focusTimer.active = true;
+      state.focusTimer.startedAt = Number(sync.focusResetAt);
+      state.focusTimer.durationMs = settings.focusMinutes * 60000;
+      state.focusTimer.ended = false;
+      state.focusTimer.reminded = false;
+      state.cupRefillSteamUntil = performance.now() + 3600;
+    }
+    return true;
+  }
+
   const api = {
     version: VERSION,
     codeHash: CODE_HASH,
     destroy,
     isAlive: () => !destroyed,
+    setNativeTelemetry,
+    getHostProbe,
+    syncFromDesktop,
     triggerPropEgg: (kind) => startPropTask(kind, performance.now()),
     getSettings: () => ({ ...settings }),
     updateSettings: (patch) => applySettingsPatch(patch, true),

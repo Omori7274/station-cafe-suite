@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createNativeTelemetryReader } from './native_telemetry.mjs';
 
 // Ensure loopback CDP traffic never routes through system HTTP proxies.
 process.env.NO_PROXY = '127.0.0.1,localhost,::1';
@@ -15,12 +16,68 @@ delete process.env.https_proxy;
 delete process.env.all_proxy;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const DAEMON_PATH = fileURLToPath(import.meta.url);
+const TELEMETRY_PATH = join(__dirname, 'native_telemetry.mjs');
 const WIDGET_PATH = join(__dirname, 'cat_widget.js');
 const LOG_PATH = join(__dirname, 'daemon.log');
+const DESKTOP_BRIDGE_PATH = join(homedir(), '.gemini', 'station-cafe-desktop', 'bridge.json');
 const RETRY_POLL_MS = 2500;   // Fast discovery while connecting / recovering
 const STEADY_POLL_MS = 12000; // Low-overhead steady heartbeat once cleanly mounted (~80% fewer wakeups)
+const TELEMETRY_POLL_MS = 2500; // Native Antigravity SQLite + LanguageServer quota sync
 const WATCH_DEBOUNCE_MS = 180;
 const TEARDOWN_EXPR = '(() => { try { window.__stationCafeCat?.destroy?.(); } catch {} return true; })()';
+let nativeTelemetry = createNativeTelemetryReader();
+let daemonBootHash = '';
+let telemetryBootHash = '';
+let telemetryReloadInFlight = false;
+
+function fileSha256(filePath) {
+  try {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex').slice(0, 16);
+  } catch {
+    return '';
+  }
+}
+
+daemonBootHash = fileSha256(DAEMON_PATH);
+telemetryBootHash = fileSha256(TELEMETRY_PATH);
+
+async function hotReloadTelemetryModule(reason = 'fs-watch') {
+  if (stopping || telemetryReloadInFlight) return false;
+  const nextHash = fileSha256(TELEMETRY_PATH);
+  if (!nextHash || nextHash === telemetryBootHash) return false;
+  telemetryReloadInFlight = true;
+  try {
+    const modUrl = `${pathToFileURL(TELEMETRY_PATH).href}?v=${Date.now()}`;
+    const mod = await import(modUrl);
+    if (typeof mod?.createNativeTelemetryReader === 'function') {
+      nativeTelemetry = mod.createNativeTelemetryReader();
+      telemetryBootHash = nextHash;
+      for (const entry of sessions.values()) entry.lastTelemetrySig = '';
+      log(`Hot-reloaded native_telemetry.mjs in-place (${reason}, hash=${nextHash})`);
+      return true;
+    }
+  } catch (err) {
+    log(`Failed to hot-reload native_telemetry.mjs: ${err?.message || err}`);
+  } finally {
+    telemetryReloadInFlight = false;
+  }
+  return false;
+}
+
+function checkBackendCodeUpdates(reason = 'heartbeat') {
+  if (stopping) return;
+  const curDaemonHash = fileSha256(DAEMON_PATH);
+  if (daemonBootHash && curDaemonHash && curDaemonHash !== daemonBootHash) {
+    log(`Detected real daemon.mjs content change (${reason}: ${daemonBootHash} -> ${curDaemonHash}); exiting cleanly for seamless host auto-restart`);
+    void shutdown('code-updated');
+    return;
+  }
+  const curTeleHash = fileSha256(TELEMETRY_PATH);
+  if (telemetryBootHash && curTeleHash && curTeleHash !== telemetryBootHash) {
+    void hotReloadTelemetryModule(reason);
+  }
+}
 
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
@@ -243,13 +300,128 @@ function loadWidgetPayload() {
   return cachedWidget;
 }
 
-const sessions = new Map(); // targetId -> { session, lastHash }
+const sessions = new Map(); // targetId -> { session, lastHash, lastTelemetrySig }
 let stopping = false;
 let syncInFlight = false;
+let telemetryInFlight = false;
 let pollTimer = null;
+let telemetryTimer = null;
 let watchTimer = null;
 let fsWatcher = null;
 let pendingSync = false;
+
+function buildTelemetryDedupSig(snap) {
+  return JSON.stringify({
+    cid: snap.conversationId,
+    isNew: snap.isNewConversation,
+    cd: snap.contextDetected,
+    cp: snap.contextPct,
+    tps: snap.tokPerSec,
+    mn: snap.modelName,
+    cmp: snap.compacted,
+    pw: Boolean(snap.hasPendingWork),
+    qok: snap.quotaOk,
+    g: (snap.groups || []).map((g) => [
+      g.id,
+      g.fiveHour ? [Math.round(g.fiveHour.remainingFraction * 10000), g.fiveHour.resetAtMs] : null,
+      g.weekly ? [Math.round(g.weekly.remainingFraction * 10000), g.weekly.resetAtMs] : null,
+    ]),
+  });
+}
+
+let lastDesktopBridgeReportAt = 0;
+let lastDesktopSleepRev = 0;
+let lastDesktopFocusResetAt = 0;
+
+async function reportToDesktopBridge(probe, entry) {
+  if (!probe || !existsSync(DESKTOP_BRIDGE_PATH)) return;
+  const now = Date.now();
+  if (now - lastDesktopBridgeReportAt < 1800) return;
+  lastDesktopBridgeReportAt = now;
+  try {
+    const cfg = JSON.parse(readFileSync(DESKTOP_BRIDGE_PATH, 'utf8'));
+    if (!cfg || !cfg.port || !cfg.token) return;
+    const runStates = await nativeTelemetry.fetchConversationRunStates();
+    const res = await fetch(`http://127.0.0.1:${cfg.port}/api/bridge/antigravity`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.token}`,
+      },
+      body: JSON.stringify({
+        alive: Boolean(probe.alive),
+        visible: Boolean(probe.visible),
+        hiddenByUser: Boolean(probe.hiddenByUser),
+        pretendSleep: Boolean(probe.pretendSleep),
+        focusTimer: probe.focusTimer || null,
+        streaming: Boolean(probe.streaming),
+        waitingReview: Boolean(probe.waitingReview),
+        convId: String(probe.convId || ''),
+        runStates,
+        quota: probe.quota || null,
+      }),
+      signal: AbortSignal.timeout(800),
+    });
+    if (res.ok && entry && !entry.session.closed) {
+      const data = await res.json().catch(() => null);
+      const ds = data?.desktopSync;
+      if (ds && typeof ds === 'object') {
+        const patch = {};
+        if (Number(ds.sleepRevision) > lastDesktopSleepRev) {
+          lastDesktopSleepRev = Number(ds.sleepRevision);
+          patch.pretendSleep = Boolean(ds.pretendSleep);
+        }
+        if (Number(ds.focusResetAt) > lastDesktopFocusResetAt) {
+          lastDesktopFocusResetAt = Number(ds.focusResetAt);
+          patch.focusResetAt = Number(ds.focusResetAt);
+        }
+        if (Object.keys(patch).length > 0) {
+          await entry.session.evaluate(`window.__stationCafeCat?.syncFromDesktop?.(${JSON.stringify(patch)})`).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+}
+
+async function pushTelemetryForEntry(entry, forcePush = false) {
+  if (stopping || !entry || entry.session.closed) return;
+  try {
+    const probe = await entry.session.evaluate('window.__stationCafeCat?.getHostProbe?.() || null');
+    if (!probe || !probe.alive) return;
+    void reportToDesktopBridge(probe, entry);
+    if (!probe.visible) return;
+    const snap = await nativeTelemetry.buildSnapshot(probe.convId || '', {
+      forceQuota: forcePush || !entry.lastTelemetrySig,
+    });
+    const sig = buildTelemetryDedupSig(snap);
+    if (!forcePush && entry.lastTelemetrySig === sig) return;
+    await entry.session.evaluate(`window.__stationCafeCat?.setNativeTelemetry?.(${JSON.stringify(snap)})`);
+    entry.lastTelemetrySig = sig;
+  } catch {}
+}
+
+function scheduleTelemetryPoll() {
+  if (stopping) return;
+  if (telemetryTimer) clearTimeout(telemetryTimer);
+  telemetryTimer = setTimeout(async () => {
+    telemetryTimer = null;
+    if (stopping) return;
+    if (telemetryInFlight) {
+      scheduleTelemetryPoll();
+      return;
+    }
+    telemetryInFlight = true;
+    try {
+      for (const entry of sessions.values()) {
+        if (stopping) break;
+        await pushTelemetryForEntry(entry, false);
+      }
+    } finally {
+      telemetryInFlight = false;
+      scheduleTelemetryPoll();
+    }
+  }, TELEMETRY_POLL_MS);
+}
 
 async function injectIntoSession(targetId, entry) {
   if (stopping || !entry || entry.session.closed) return false;
@@ -260,6 +432,8 @@ async function injectIntoSession(targetId, entry) {
       log(`Mounted black cat on target=${targetId} hash=${codeHash}`);
     }
     entry.lastHash = codeHash;
+    entry.lastTelemetrySig = '';
+    void pushTelemetryForEntry(entry, true);
     return true;
   } catch (err) {
     log(`Inject error target=${targetId}: ${err?.message || err}`);
@@ -286,6 +460,8 @@ async function syncOnce() {
   syncInFlight = true;
   let allHealthy = false;
   try {
+    checkBackendCodeUpdates();
+    if (stopping) return;
     const { pages } = await listEligiblePages();
     const liveIds = new Set(pages.map((p) => p.id));
 
@@ -304,7 +480,7 @@ async function syncOnce() {
       if (!entry || entry.session.closed) {
         try {
           const session = await CdpSession.connect(page.webSocketDebuggerUrl);
-          entry = { session, lastHash: '' };
+          entry = { session, lastHash: '', lastTelemetrySig: '' };
           sessions.set(page.id, entry);
           session.onClose = () => {
             if (sessions.get(page.id) === entry) sessions.delete(page.id);
@@ -342,9 +518,30 @@ async function syncOnce() {
 }
 
 function startWidgetWatcher() {
+  let daemonDebounce = null;
+  let teleDebounce = null;
   try {
     fsWatcher = watch(__dirname, (_eventType, filename) => {
       if (stopping) return;
+      if (filename === 'daemon.mjs') {
+        if (daemonDebounce) clearTimeout(daemonDebounce);
+        daemonDebounce = setTimeout(() => {
+          daemonDebounce = null;
+          checkBackendCodeUpdates('fs-watch');
+        }, WATCH_DEBOUNCE_MS);
+        return;
+      }
+      if (filename === 'native_telemetry.mjs') {
+        if (teleDebounce) clearTimeout(teleDebounce);
+        teleDebounce = setTimeout(() => {
+          teleDebounce = null;
+          void hotReloadTelemetryModule('fs-watch');
+        }, WATCH_DEBOUNCE_MS);
+        return;
+      }
+      if (!filename) {
+        checkBackendCodeUpdates('fs-watch');
+      }
       if (filename && filename !== 'cat_widget.js') return;
       if (watchTimer) clearTimeout(watchTimer);
       watchTimer = setTimeout(() => {
@@ -362,17 +559,19 @@ async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (telemetryTimer) { clearTimeout(telemetryTimer); telemetryTimer = null; }
   if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
   try { fsWatcher?.close(); } catch {}
   fsWatcher = null;
+  const keepWidgetMounted = signal === 'code-updated';
   log(`Shutting down (${signal})...`);
   const tasks = [];
   for (const [, entry] of sessions.entries()) {
     tasks.push(
-      entry.session
-        .evaluate(TEARDOWN_EXPR)
-        .catch(() => {})
-        .finally(() => entry.session.close())
+      (keepWidgetMounted
+        ? Promise.resolve()
+        : entry.session.evaluate(TEARDOWN_EXPR).catch(() => {})
+      ).finally(() => entry.session.close())
     );
   }
   await Promise.race([
@@ -388,6 +587,7 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('uncaughtException', (err) => log(`uncaughtException: ${err?.message || err}`));
 process.on('unhandledRejection', (err) => log(`unhandledRejection: ${err?.message || err}`));
 
-log('Station Cafe Cat Daemon started (12s steady heartbeat + fs.watch hot-reload)');
+log('Station Cafe Cat Daemon started (native telemetry + 12s steady heartbeat + fs.watch hot-reload)');
 startWidgetWatcher();
+scheduleTelemetryPoll();
 void syncOnce();

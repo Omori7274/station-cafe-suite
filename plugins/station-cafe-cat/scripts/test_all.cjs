@@ -10,7 +10,7 @@ const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'assets', 'sprites_v11', 'master_v11_
 const PLUGIN_JSON_PATH = path.join(PLUGIN_ROOT, 'plugin.json');
 
 const pluginJson = JSON.parse(fs.readFileSync(PLUGIN_JSON_PATH, 'utf8'));
-assert.strictEqual(pluginJson.version, '12.4.0', 'plugin.json synced to 12.4.0');
+assert.strictEqual(pluginJson.version, '12.5.0', 'plugin.json synced to 12.5.0');
 assert.ok(!pluginJson.description.includes('空杯塔'), 'plugin.json no longer mentions removed empty mug stack');
 
 const rawCode = fs.readFileSync(WIDGET_PATH, 'utf8').replace('__SCC_CODE_HASH__', 'test-v12-hash');
@@ -230,8 +230,10 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 
 vm.runInNewContext(rawCode, sandbox);
 const api = sandbox.__stationCafeCat;
-assert.ok(api && api.isAlive(), 'v12.4.0 mounted cleanly');
-assert.strictEqual(api.version, '12.4.0', 'version is 12.4.0');
+assert.ok(api && api.isAlive(), 'v12.5.0 mounted cleanly');
+assert.strictEqual(api.version, '12.5.0', 'version is 12.5.0');
+assert.strictEqual(typeof api.setNativeTelemetry, 'function', 'Exposes setNativeTelemetry for daemon native push');
+assert.strictEqual(typeof api.getHostProbe, 'function', 'Exposes getHostProbe for daemon visibility/convId probe');
 assert.strictEqual(api.getState().pointerMode, 'pointer', 'Uses PointerEvent only when available (no duplicate mouse listeners)');
 assert.strictEqual((winBubble.mousemove || []).length, 0, 'Zero duplicate mousemove listeners when PointerEvent exists');
 assert.strictEqual((winBubble.pointermove || []).length, 1, 'Exactly one pointermove listener');
@@ -264,12 +266,12 @@ function stepMs(totalMs, frameMs = 16) {
   }
 }
 
-// ---- TEST 1: Missing agy-beautify dock detection + settings footer status ----
+// ---- TEST 1: Initial empty/new conversation native telemetry state + settings footer status ----
 stepMs(400, 16);
 const stNoDock = api.getState();
-assert.strictEqual(stNoDock.contextDetected, false, 'contextDetected=false when beautify dock absent');
+assert.strictEqual(stNoDock.contextDetected, false, 'contextDetected=false before native telemetry push');
 const settingsFootText = doc.querySelector('.scc-set-foot span')?.textContent || '';
-assert.ok(settingsFootText.includes('监控面板：未检测到'), `Settings panel reports missing dock cleanly, got: ${settingsFootText}`);
+assert.ok(settingsFootText.includes('原生遥测：等待会话'), `Settings panel reports native telemetry waiting cleanly, got: ${settingsFootText}`);
 
 // ---- TEST 2: Offscreen signal post cache + DOM dirty checking + idle FPS throttling ----
 assert.strictEqual(stNoDock.signalCacheReady, true, 'Offscreen signal post 3-state cache built');
@@ -307,31 +309,43 @@ stepMs(500, 50);
 assert.strictEqual(api.getState().renderedFrames, prevR, 'D.hidden skips rendering & polling');
 doc.hidden = false;
 
-// ---- TEST 3: Attach Obsidian Prism pulse bar -> ignores '—' placeholder, aligns silently on first real pct (78% -> amber), debounces 1.5s, holds on '—', silently re-aligns on chat switch! ----
-convView.setAttribute('data-cascade-id', '11111111-1111-4111-8111-111111111111');
-const prismBar = new MockElement('div', { id: 'ag-prism-pulse-bar', 'data-ag-prism-pulse-bar': 'true' });
-const prismShadow = new MockElement('div');
-const prismPctEl = new MockElement('span', { id: 'context-percent', textContent: '—' });
-const prismRateEl = new MockElement('span', { id: 'latest-rate', textContent: '63.5 tok/s' });
-prismShadow.appendChild(prismPctEl);
-prismShadow.appendChild(prismRateEl);
-prismBar.shadowRoot = prismShadow;
-convView.appendChild(prismBar);
-stepMs(450, 25);
-assert.strictEqual(api.getState().contextDetected, false, 'Obsidian Prism em-dash placeholder does NOT falsely trigger contextDetected');
-assert.strictEqual(api.getState().tokPerSec, 63.5, 'Reads tok/s from Obsidian Prism #latest-rate');
+// ---- TEST 3: Pure Antigravity Native Telemetry push -> ignores mismatched convId, aligns silently on first real pct (78% -> amber), debounces 1.5s, resets cleanly on new empty chat & chat switch! ----
+const CID_1 = '11111111-1111-4111-8111-111111111111';
+const CID_2 = '22222222-2222-4222-8222-222222222222';
+convView.setAttribute('data-cascade-id', CID_1);
+assert.strictEqual(api.getHostProbe().convId, CID_1, 'getHostProbe reads active data-cascade-id natively');
 
-// First real percentage arrives from Obsidian Prism -> silently aligns to amber on initial load!
-prismPctEl.textContent = '78%';
+// Telemetry from a different conversation MUST NOT bleed into CID_1!
+api.setNativeTelemetry({
+  conversationId: CID_2,
+  isNewConversation: false,
+  contextDetected: true,
+  contextPct: 95,
+  tokPerSec: 99.0,
+  groups: [],
+});
+stepMs(450, 25);
+assert.strictEqual(api.getState().contextDetected, false, 'Mismatched conversation telemetry does NOT bleed into active chat');
+
+// First real percentage arrives for CID_1 -> silently aligns to amber on initial load!
+api.setNativeTelemetry({
+  conversationId: CID_1,
+  isNewConversation: false,
+  contextDetected: true,
+  contextPct: 78,
+  tokPerSec: 63.5,
+  groups: [],
+});
 stepMs(500, 25);
-assert.strictEqual(api.getState().contextDetected, true, 'Detects Obsidian Prism pulse bar dynamically');
-assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Reports contextSource=obsidian-prism');
+assert.strictEqual(api.getState().contextDetected, true, 'Detects native Antigravity context telemetry');
+assert.strictEqual(api.getState().contextSource, 'antigravity-native', 'Reports contextSource=antigravity-native');
+assert.strictEqual(api.getState().tokPerSec, 63.5, 'Reads tok/s from native SQLite gen_metadata');
 assert.strictEqual(api.getState().signalInitialized, true, 'Initial mount aligns signal state');
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Initial 78% aligns silently to amber on mount');
 assert.strictEqual(api.getState().propTaskKind, null, 'No redundant mount-time sprint on initial load!');
 
 // Brief glitch (< 1.5s) does NOT trigger cat sprint!
-prismPctEl.textContent = '40%';
+api.setNativeTelemetry({ conversationId: CID_1, contextDetected: true, contextPct: 40, tokPerSec: 63.5, groups: [] });
 stepMs(600, 25);
 assert.strictEqual(api.getState().propTaskKind, null, 'Brief drop (< 1.5s debounce) does NOT trigger signal pat!');
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber during brief glitch!');
@@ -355,7 +369,7 @@ assert.strictEqual(signalPatRots, 0, 'Zero whole-body rotation while patting sig
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Signal lamp switched to GREEN on paw tap!');
 
 // Jump to 72% (>= 70%) held >= 1.5s -> cat alerts (!) and pats lamp to AMBER!
-prismPctEl.textContent = '72%';
+api.setNativeTelemetry({ conversationId: CID_1, contextDetected: true, contextPct: 72, tokPerSec: 63.5, groups: [] });
 stepMs(1950, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Lamp stays green before cat pat!');
 for (let i = 0; i < 160; i++) {
@@ -365,7 +379,7 @@ for (let i = 0; i < 160; i++) {
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Signal lamp switched to AMBER upon cat paw tap!');
 
 // Jump to 92% (>= 90%) held >= 1.5s -> cat alerts (!) and pats lamp to RED!
-prismPctEl.textContent = '92%';
+api.setNativeTelemetry({ conversationId: CID_1, contextDetected: true, contextPct: 92, tokPerSec: 63.5, groups: [] });
 stepMs(1950, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'amber', 'Lamp stays amber until cat pats it to red!');
 for (let i = 0; i < 160; i++) {
@@ -374,77 +388,46 @@ for (let i = 0; i < 160; i++) {
 }
 assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Signal lamp switched to RED upon cat paw tap!');
 
-// Transient '—' placeholder while on RED (92%) MUST hold RED and NOT send cat to pat green!
-prismPctEl.textContent = '—';
+// Transient undetected frame while on RED (92%) MUST hold RED and NOT send cat to pat green!
+api.setNativeTelemetry({ conversationId: CID_1, isNewConversation: false, contextDetected: false, contextPct: 0, groups: [] });
 stepMs(2000, 25);
-assert.strictEqual(api.getState().contextDetected, false, 'Temporarily undetected during Prism em-dash');
-assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Holds RED lamp aspect during transient em-dash');
+assert.strictEqual(api.getState().contextDetected, false, 'Temporarily undetected during transient read');
+assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Holds RED lamp aspect during transient gap');
 assert.strictEqual(api.getState().desiredSignalAspect, 'red', 'Desired aspect holds current lamp aspect when undetected');
-assert.strictEqual(api.getState().propTaskKind, null, 'ZERO spurious pat when Prism shows em-dash!');
-prismPctEl.textContent = '92%';
+assert.strictEqual(api.getState().propTaskKind, null, 'ZERO spurious pat on transient read gap!');
+api.setNativeTelemetry({ conversationId: CID_1, contextDetected: true, contextPct: 92, tokPerSec: 63.5, groups: [] });
 stepMs(500, 25);
-assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Still RED after Prism recovers 92%');
+assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Still RED after recovering 92%');
 
-// Switching conversation (92% RED chat -> '—' -> new 25% chat) MUST silently align to GREEN with ZERO cat pat!
-convView.setAttribute('data-cascade-id', '22222222-2222-4222-8222-222222222222');
-prismPctEl.textContent = '—';
-stepMs(450, 25);
-assert.strictEqual(api.getState().propTaskKind, null, 'No pat during conversation switch em-dash');
-prismPctEl.textContent = '25%';
+// Switching to a fresh blank New Chat (no data-cascade-id) MUST silently align lamp back to GREEN!
+convView.removeAttribute('data-cascade-id');
+api.setNativeTelemetry({ conversationId: '', isNewConversation: true, contextDetected: false, contextPct: 0, groups: [] });
+stepMs(500, 25);
+assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Fresh blank New Chat silently resets lamp to GREEN');
+assert.strictEqual(api.getState().propTaskKind, null, 'No spurious sprint on opening New Chat');
+
+// Switching to conversation CID_2 (25%) MUST silently align to GREEN with ZERO cat pat!
+convView.setAttribute('data-cascade-id', CID_2);
+api.setNativeTelemetry({ conversationId: CID_2, isNewConversation: false, contextDetected: true, contextPct: 25, tokPerSec: 71.2, groups: [] });
 stepMs(600, 25);
 assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'New conversation silently aligns to GREEN!');
 assert.strictEqual(api.getState().propTaskKind, null, 'ZERO redundant sprint/pat on conversation switch!');
 stepMs(1500, 25); // clear conversation-switch silent align grace window
 
-// Raise back to 92% briefly so TEST 3A can verify Prism telemetry snapshot priority -> 40%
-prismPctEl.textContent = '92%';
-stepMs(1950, 25);
-for (let i = 0; i < 160; i++) {
-  stepMs(40, 20);
-  if (api.getState().displayedSignalAspect === 'red' && api.getState().propTaskKind === null) break;
-}
-assert.strictEqual(api.getState().displayedSignalAspect, 'red', 'Back at RED before TEST 3A');
-
-// TEST 3A: Obsidian Prism telemetry snapshot API takes priority & beats agy-beautify dock when both exist!
-const beautifyDock = new MockElement('div', { id: 'agy-beautify-sidebar-dock' });
-const beautifyShadow = new MockElement('div');
-const pctEl = new MockElement('span', { id: 'dkPctVal', textContent: '55%' });
-beautifyShadow.appendChild(pctEl);
-beautifyDock.shadowRoot = beautifyShadow;
-doc.body.appendChild(beautifyDock);
+// Confirm third-party plugin DOM/globals (Prism / AGY Beautify) are completely ignored (Scheme B pure independence!)
 sandbox.window.__agPrismTelemetry = {
-  getSnapshotForBar: () => ({ speed: { latestTps: 88.4, context: { usedFraction: 0.4, maxTokens: 200000 } } }),
+  getSnapshotForBar: () => ({ speed: { latestTps: 999, context: { usedFraction: 0.99, maxTokens: 200000 } } }),
 };
-stepMs(1950, 25);
-assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Obsidian Prism takes priority over agy-beautify');
-assert.strictEqual(api.getState().contextPct, 40, 'Reads usedFraction=0.4 from __agPrismTelemetry.getSnapshotForBar');
-assert.strictEqual(api.getState().tokPerSec, 88.4, 'Reads latestTps=88.4 from __agPrismTelemetry.getSnapshotForBar');
-for (let i = 0; i < 160; i++) {
-  stepMs(40, 20);
-  if (api.getState().displayedSignalAspect === 'green' && api.getState().propTaskKind === null) break;
-}
-assert.strictEqual(api.getState().displayedSignalAspect, 'green', 'Signal lamp switched back to GREEN upon cat paw tap!');
-
-// TEST 3A2: __agCsPulseBridgeInst.getDebugState() works even if pulse bar DOM is temporarily absent; removing Prism falls back cleanly to agy-beautify!
+const fakeBeautifyDock = new MockElement('div', { id: 'agy-beautify-sidebar-dock' });
+const fakeBeautifyShadow = new MockElement('div');
+fakeBeautifyShadow.appendChild(new MockElement('span', { id: 'dkPctVal', textContent: '98%' }));
+fakeBeautifyDock.shadowRoot = fakeBeautifyShadow;
+doc.body.appendChild(fakeBeautifyDock);
+stepMs(500, 25);
+assert.strictEqual(api.getState().contextSource, 'antigravity-native', 'Ignores external Prism/Beautify completely');
+assert.strictEqual(api.getState().contextPct, 25, 'Keeps native 25% untouched despite external fake widgets');
 delete sandbox.window.__agPrismTelemetry;
-prismBar.remove();
-sandbox.window.__agCsPulseBridgeInst = {
-  getDebugState: () => ({ attached: true, usedFraction: 0.42, maxTokens: 200000, latestTps: 51.2 }),
-};
-stepMs(420, 25);
-assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Reads Obsidian Prism via __agCsPulseBridgeInst.getDebugState()');
-assert.strictEqual(api.getState().contextPct, 42, 'Reads 42% from __agCsPulseBridgeInst');
-
-delete sandbox.window.__agCsPulseBridgeInst;
-stepMs(420, 25);
-assert.strictEqual(api.getState().contextSource, 'agy-beautify', 'Falls back cleanly to agy-beautify when Obsidian Prism is absent');
-assert.strictEqual(api.getState().contextPct, 55, 'Reads 55% from agy-beautify fallback');
-
-// Restore Obsidian Prism pulse bar at 40% for remaining tests
-prismPctEl.textContent = '40%';
-convView.appendChild(prismBar);
-stepMs(420, 25);
-assert.strictEqual(api.getState().contextSource, 'obsidian-prism', 'Switches right back to obsidian-prism when restored');
+fakeBeautifyDock.remove();
 
 // ---- TEST 3B: Coffee cup & stretch zero-overlap spacing check ----
 const stClear = api.getState();
@@ -533,7 +516,7 @@ dispatchBrowserEvent(rcSig);
 assert.strictEqual(rcSig.defaultPrevented, true);
 assert.strictEqual(rcSig.immediateStopped, true);
 assert.strictEqual(api.getState().settingsOpen, true, 'Right-click on signal post opens settings popover');
-assert.ok((doc.querySelector('.scc-set-foot span')?.textContent || '').includes('(Prism)'), 'Settings footer shows (Prism) source');
+assert.ok((doc.querySelector('.scc-set-foot span')?.textContent || '').includes('上下文：25%'), 'Settings footer shows native context % cleanly without external plugin labels');
 
 // Collapsible interaction cheat sheet inside settings popover
 const helpToggle = doc.querySelector('.scc-set-help-toggle');
@@ -573,9 +556,84 @@ api.updateSettings({ bellSound: true });
 inputBox.appendChild(stopBtn);
 stepMs(1400, 50);
 stopBtn.remove();
-stepMs(500, 50);
+stepMs(3600, 100);
 assert.ok(drawStats.audioOscCount >= 3, `Web Audio bell synthesized on task done (${drawStats.audioOscCount} oscs)`);
 assert.strictEqual(api.getState().lastBellKind, 'done');
+
+// Mid-task pending background task / subagent MUST NOT ring when Stop button hides!
+const oscBeforePending = drawStats.audioOscCount;
+api.setNativeTelemetry({
+  conversationId: CID_2,
+  contextDetected: true,
+  contextPct: 40,
+  hasPendingWork: true,
+});
+inputBox.appendChild(stopBtn);
+stepMs(1400, 50);
+stopBtn.remove();
+stepMs(4000, 100);
+assert.strictEqual(drawStats.audioOscCount, oscBeforePending, 'Pending background work MUST suppress premature completion bell!');
+assert.strictEqual(api.getState().streaming, true, 'Keeps busy state while background task or subagent is pending');
+// Once pending work finishes -> settles quietly and rings ONCE!
+api.setNativeTelemetry({
+  conversationId: CID_2,
+  contextDetected: true,
+  contextPct: 42,
+  hasPendingWork: false,
+});
+stepMs(3600, 100);
+assert.ok(drawStats.audioOscCount >= oscBeforePending + 3, 'Rings cleanly once pending background work completes');
+
+// DOM-only background task banner ("正在等待 1 background task") & live status ("... 正在工作" / "正在思考")
+// MUST ALSO suppress premature bells even without nativeTelemetry.hasPendingWork!
+const oscBeforeDomBg = drawStats.audioOscCount;
+const bgBanner = new MockElement('div', {}, { left: 120, top: 610, width: 320, height: 24 });
+bgBanner.textContent = '正在等待 1 background task: Normalize app sit sheet to 2:1 and rebuild sprites';
+const workingLabel = new MockElement('span', {}, { left: 120, top: 560, width: 80, height: 18 });
+workingLabel.textContent = '... 正在工作';
+inputBox.appendChild(stopBtn);
+stepMs(1400, 50);
+// Stop button hides while background task banner + "... 正在工作" remain visible!
+inputBox.appendChild(bgBanner);
+convView.appendChild(workingLabel);
+stopBtn.remove();
+stepMs(4000, 100);
+assert.strictEqual(api.getState().streaming, true, 'DOM background-task banner keeps busy state');
+assert.strictEqual(drawStats.audioOscCount, oscBeforeDomBg, 'DOM background-task banner suppresses premature bell!');
+// Banner disappears, "正在思考" appears briefly -> STILL busy, 0 premature bells!
+bgBanner.remove();
+workingLabel.textContent = '正在思考';
+stepMs(4000, 100);
+assert.strictEqual(api.getState().streaming, true, 'DOM "正在思考" status keeps busy state');
+assert.strictEqual(drawStats.audioOscCount, oscBeforeDomBg, 'DOM "正在思考" suppresses premature bell!');
+// Mentioning "正在等待 1 background task" inside planner-response-text MUST NOT lock cat in busy!
+workingLabel.remove();
+const msgText = new MockElement('div', { 'data-testid': 'planner-response-text' }, { left: 120, top: 400, width: 400, height: 40 });
+const msgSpan = new MockElement('span', {}, { left: 120, top: 400, width: 320, height: 20 });
+msgSpan.textContent = '正在等待 1 background task';
+msgText.appendChild(msgSpan);
+convView.appendChild(msgText);
+stepMs(3600, 100);
+assert.strictEqual(api.getState().streaming, false, 'Markdown reply text mentioning background task does NOT lock busy state');
+assert.ok(drawStats.audioOscCount >= oscBeforeDomBg + 3, 'Rings cleanly once all DOM busy indicators clear!');
+msgText.remove();
+
+// Dragging a fish treat from the jar onto the cat and releasing (pointerup + trailing click)
+// MUST feed the cat directly and MUST NOT trigger firefly lure!
+const jarClientX = 100 + (api.getState().jarX + 10) * 1.5;
+const jarClientY = 640;
+const catClientX = 100 + api.getState().catX * 1.5;
+const catClientY = 640;
+dispatchBrowserEvent(makeEvent('pointerdown', { button: 0, clientX: jarClientX, clientY: jarClientY }));
+stepMs(80, 16);
+dispatchBrowserEvent(makeEvent('pointermove', { button: 0, clientX: catClientX, clientY: catClientY }));
+stepMs(80, 16);
+dispatchBrowserEvent(makeEvent('pointerup', { button: 0, clientX: catClientX, clientY: catClientY }));
+// Browser fires synthetic click right after pointerup on the cat!
+dispatchBrowserEvent(makeEvent('click', { button: 0, clientX: catClientX, clientY: catClientY }));
+stepMs(420, 20);
+assert.strictEqual(api.getState().lureActive, false, 'Releasing dragged fish onto cat MUST NOT trigger firefly lure!');
+assert.strictEqual(api.getState().act, 'feed_eat', 'Cat eats the dragged fish treat directly!');
 
 // Waiting approval triggers double-note chime!
 const prevOsc = drawStats.audioOscCount;
@@ -586,6 +644,21 @@ assert.ok(drawStats.audioOscCount >= prevOsc + 6, 'Double-note chime synthesized
 assert.strictEqual(api.getState().lastBellKind, 'waiting');
 approveCard.remove();
 stepMs(500, 50);
+
+// Switching away from a running conversation to an idle conversation MUST NOT ring completion bell!
+inputBox.appendChild(stopBtn);
+stepMs(1400, 50); // streaming in CID_2 for 1.4s
+assert.strictEqual(api.getState().streaming, true, 'Streaming active before chat switch');
+const oscBeforeSwitch = drawStats.audioOscCount;
+convView.setAttribute('data-cascade-id', CID_1); // switch to another idle conversation!
+stopBtn.remove();
+stepMs(500, 50);
+assert.strictEqual(api.getState().streaming, false, 'Idle in newly selected conversation');
+assert.notStrictEqual(api.getState().hostMode, 'done', 'Switching from running chat to idle chat MUST NOT enter done/ringing state!');
+assert.strictEqual(drawStats.audioOscCount, oscBeforeSwitch, 'Switching from running chat to idle chat MUST NOT play completion bell!');
+// Restore CID_2 for subsequent tests
+convView.setAttribute('data-cascade-id', CID_2);
+stepMs(400, 50);
 
 // ---- TEST 7: Multi-window storage event sync (pretendSleep + settings) ----
 dispatchBrowserEvent(makeEvent('storage', { key: 'station-cafe-cat:pretend-sleep', newValue: '1' }));
@@ -620,7 +693,7 @@ assert.ok(sawBat, 'Lantern patting still works cleanly in v12.4');
 assert.strictEqual(api.getState().lanternOff, false, 'Cat patted lantern back ON');
 assert.strictEqual(batRots, 0, 'Zero unwanted whole-body rotation during prop_bat');
 
-// ---- TEST 9: Quota + Model/Effort Telemetry (Graceful default, native model selector, Prism groups, group-switch guard) ----
+// ---- TEST 9: Native Quota + Model/Effort Telemetry (Graceful default, native model selector, LS groups, group-switch guard) ----
 assert.strictEqual(api.getState().jarTierSpritesReady, true, 'Original-texture 5-tier jar sprites bundled cleanly');
 assert.strictEqual(api.getState().jarSpriteKey, 'jar_closed', 'Tier 4 uses untouched original jar_closed sprite');
 assert.strictEqual(api.getState().fiveHourDetected, false, 'Graceful default when 5h quota absent');
@@ -628,7 +701,7 @@ assert.strictEqual(api.getState().fiveHourTier, 3, 'Defaults to full bright lant
 assert.strictEqual(api.getState().weeklyDetected, false, 'Graceful default when weekly quota absent');
 assert.strictEqual(api.getState().weeklyTier, 4, 'Defaults to full jar tier=4');
 
-const modelTrigger = new MockElement('button', { 'data-testid': 'model-selector-trigger', textContent: '10Ne Gemini Neon 高' }, { left: 120, top: 740, width: 140, height: 24 });
+const modelTrigger = new MockElement('button', { 'data-testid': 'model-selector-trigger', textContent: 'Gemini Neon 高' }, { left: 120, top: 740, width: 140, height: 24 });
 inputBox.appendChild(modelTrigger);
 let mockFiveRem = 0.85;
 let mockFiveReset = mockWallMs + 3600000 * 3;
@@ -637,36 +710,49 @@ let mockWeekReset = mockWallMs + 86400000 * 4;
 let mockClaudeFiveRem = 1.0;
 let mockClaudeWeekRem = 1.0;
 
-sandbox.window.__agPrismTelemetry = {
-  getSnapshotForBar: () => ({
-    speed: { latestTps: 66.0, context: { usedFraction: 0.35, maxTokens: 200000 } },
+function pushMockNativeQuota() {
+  api.setNativeTelemetry({
+    conversationId: CID_2,
+    isNewConversation: false,
+    contextDetected: true,
+    contextPct: 35,
+    tokPerSec: 66.0,
+    modelName: 'Gemini Neon (High)',
+    quotaOk: true,
     groups: [
       {
-        id: 'gemini-main',
-        label: 'Gemini',
+        id: 'Gemini Models',
+        name: 'Gemini Models',
+        description: 'Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen, Orchestrator (Neon), Orchestrator (Carbon)',
         windows: {
-          '5h': { remainingFraction: mockFiveRem, resetAt: mockFiveReset },
-          weekly: { remainingFraction: mockWeekRem, resetAt: mockWeekReset },
+          '5h': { id: 'gemini-5h', remainingFraction: mockFiveRem, resetAtMs: mockFiveReset },
+          weekly: { id: 'gemini-weekly', remainingFraction: mockWeekRem, resetAtMs: mockWeekReset },
         },
+        fiveHour: { id: 'gemini-5h', remainingFraction: mockFiveRem, resetAtMs: mockFiveReset },
+        weekly: { id: 'gemini-weekly', remainingFraction: mockWeekRem, resetAtMs: mockWeekReset },
       },
       {
-        id: 'claude-main',
-        label: 'Claude',
+        id: 'Claude and GPT models',
+        name: 'Claude and GPT models',
+        description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
         windows: {
-          '5h': { remainingFraction: mockClaudeFiveRem, resetAt: mockWallMs + 3600000 * 5 },
-          weekly: { remainingFraction: mockClaudeWeekRem, resetAt: mockWallMs + 86400000 * 6 },
+          '5h': { id: '3p-5h', remainingFraction: mockClaudeFiveRem, resetAtMs: mockWallMs + 3600000 * 5 },
+          weekly: { id: '3p-weekly', remainingFraction: mockClaudeWeekRem, resetAtMs: mockWallMs + 86400000 * 6 },
         },
+        fiveHour: { id: '3p-5h', remainingFraction: mockClaudeFiveRem, resetAtMs: mockWallMs + 3600000 * 5 },
+        weekly: { id: '3p-weekly', remainingFraction: mockClaudeWeekRem, resetAtMs: mockWallMs + 86400000 * 6 },
       },
     ],
-  }),
-};
+  });
+}
 
+pushMockNativeQuota();
 stepMs(600, 25);
 let stQ = api.getState();
 assert.strictEqual(stQ.modelDetected, true, 'Detects model from native model-selector-trigger');
 assert.strictEqual(stQ.modelBrand, 'neon', 'Parses Gemini Neon specifically');
 assert.strictEqual(stQ.effortTier, 'high', 'Parses Chinese 高 effort tier as high');
-assert.strictEqual(stQ.quotaGroup, 'gemini-main', 'Selects matching Gemini quota group');
+assert.strictEqual(stQ.quotaGroup, 'Gemini Models', 'Selects matching Gemini quota group');
 assert.strictEqual(stQ.fiveHourPct, 85, 'Reads 5h quota 85%');
 assert.strictEqual(stQ.fiveHourTier, 3, '85% -> lantern tier 3');
 assert.strictEqual(stQ.weeklyPct, 62, 'Reads weekly quota 62%');
@@ -692,7 +778,7 @@ stepMs(900, 25);
 stQ = api.getState();
 assert.strictEqual(stQ.modelBrand, 'claude', 'Debounced switch to Claude Opus');
 assert.strictEqual(stQ.effortTier, 'medium', 'Parses Claude Opus 5.5 中 -> medium');
-assert.strictEqual(stQ.quotaGroup, 'claude-main', 'Switched to Claude quota group');
+assert.strictEqual(stQ.quotaGroup, 'Claude and GPT models', 'Switched to Claude quota group');
 assert.strictEqual(stQ.weeklyTier, 4, 'Silently aligned to Claude 100% jar tier');
 assert.strictEqual(stQ.jarRefillActive, false, 'Model-group switch NEVER falsely fires jar refill celebration!');
 assert.strictEqual(stQ.lanternResetFlashActive, false, 'Model-group switch NEVER falsely fires lantern reset flash!');
@@ -700,11 +786,12 @@ assert.strictEqual(stQ.lanternResetFlashActive, false, 'Model-group switch NEVER
 // Switch back to Gemini for jar & lantern tier tests
 modelTrigger.textContent = 'Gemini Neon 高';
 stepMs(900, 25);
-assert.strictEqual(api.getState().quotaGroup, 'gemini-main', 'Back on Gemini quota group');
+assert.strictEqual(api.getState().quotaGroup, 'Gemini Models', 'Back on Gemini quota group');
 
 // ---- TEST 10: Treat Jar 5-Tier + Empty Jar (<5%) Sad Egg + Right-Click Emergency Fish + Weekly Reset Celebration ----
 mockWeekRem = 0.03; // 3% -> empty jar tier 0!
-stepMs(1600, 25); // past 1.2s tier debounce
+pushMockNativeQuota();
+stepMs(1600, 25); // past 1.0s tier debounce
 stQ = api.getState();
 assert.strictEqual(stQ.weeklyTier, 0, '3% weekly quota maps to empty jar tier 0');
 assert.strictEqual(stQ.weeklyJarEmpty, true, 'weeklyJarEmpty=true below 5%');
@@ -746,6 +833,7 @@ mockWallMs = mockWeekReset + 1000;
 mockFiveReset = mockWallMs + 3600000 * 3;
 mockWeekRem = 1.0;
 mockWeekReset = mockWallMs + 86400000 * 7;
+pushMockNativeQuota();
 stepMs(450, 25);
 assert.strictEqual(api.getState().weeklyTier, 4, 'Weekly reset immediately jumps jar tier to 4');
 assert.strictEqual(api.getState().jarRefillActive, true, 'Progressive jar refill animation started');
@@ -760,6 +848,7 @@ assert.ok(sawWeeklyPat, 'Cat ran over and patted jar on weekly quota reset!');
 // ---- TEST 11: Oil Lantern 4-Tier 5h Quota + <10% Ember Smoke + Soft-Bound Relight + 5h Reset Celebration ----
 mockFiveReset = mockWallMs + 3600000 * 2;
 mockFiveRem = 0.06; // 6% -> tier 0 ember + thin grey smoke!
+pushMockNativeQuota();
 stepMs(1700, 25);
 assert.strictEqual(api.getState().fiveHourTier, 0, '6% 5h quota maps to ember tier 0');
 assert.ok(api.getState().lanternSmokeCount > 0, `Thin grey smoke spawns at <10% 5h quota (count=${api.getState().lanternSmokeCount})`);
@@ -778,6 +867,7 @@ assert.strictEqual(api.getState().fiveHourTier, 0, 'Remains at 5h tier 0 ember a
 mockWallMs = mockFiveReset + 1000;
 mockFiveRem = 1.0;
 mockFiveReset = mockWallMs + 3600000 * 5;
+pushMockNativeQuota();
 stepMs(450, 25);
 assert.strictEqual(api.getState().fiveHourTier, 3, '5h reset restores bright lantern tier 3');
 assert.strictEqual(api.getState().lanternResetFlashActive, true, 'Lantern poof bright flash active');
@@ -826,6 +916,7 @@ dispatchBrowserEvent(makeEvent('contextmenu', { button: 2, clientX: sleepCatX, c
 assert.strictEqual(api.getState().pretendSleep, true, 'Right-click puts cat into pretend sleep');
 // Attempt left-click on jar and single-click lure while asleep -> MUST NOT wake sleeping cat!
 mockWeekRem = 0.02;
+pushMockNativeQuota();
 stepMs(1600, 25);
 dispatchBrowserEvent(makeEvent('pointerdown', { button: 0, clientX: jarScreenX, clientY: 645, target: jarHit }));
 assert.strictEqual(api.getState().pretendSleep, true, 'Priority: empty jar click does NOT wake sleeping cat');
@@ -842,6 +933,7 @@ assert.strictEqual(intervals.size, 0, 'True background pause clears poll interva
 
 // Change quota while hidden -> returning visible immediately syncs latest state & restarts timers!
 mockFiveRem = 0.45;
+pushMockNativeQuota();
 doc.hidden = false;
 doc.dispatchEvent(makeEvent('visibilitychange', { target: doc }));
 assert.strictEqual(api.getState().pausedByVisibility, false, 'visibilitychange(visible) resumes widget');
@@ -849,16 +941,120 @@ assert.strictEqual(api.getState().fiveHourPct, 45, 'Immediate foreground sync re
 assert.ok(rafQueue.size > 0, 'rAF restarted on foreground resume');
 assert.ok(intervals.size > 0, 'Poll interval restarted on foreground resume');
 
-delete sandbox.window.__agPrismTelemetry;
 modelTrigger.remove();
-
 api.destroy();
-console.log('ALL v12.4 QUOTA + MODEL CUP + FOCUS TIMER + VISIBILITY + PERF SUITE TESTS PASSED!', {
-  version: pluginJson.version,
-  pointerDedup: 'pointer-only, 1 stageRect read/move, 0 when hidden',
-  reviewTailScan: '0 layout reads on 80 historical Copy buttons',
-  initialMountSignalSync: '78% -> amber silently, then live crossings pat!',
-  quotaAndModel: '5h lantern 4-tier + smoke + soft relight; weekly jar 5-tier + empty sad + right-click emergency fish + refill anim; model tea-tag & effort garnish; 45m focus timer + stretch reminder',
-  visibilityPause: 'true 0-rAF / 0-interval background pause & instant foreground sync',
-  torsoLockedZeroRotations: batRots,
+
+// ---- TEST 14: Native Telemetry Module (native_telemetry.mjs) SQLite + Protobuf + LanguageServer Quota Parser ----
+(async () => {
+  const { pathToFileURL } = require('url');
+  const os = require('os');
+  const nativeMod = await import(pathToFileURL(path.join(PLUGIN_ROOT, 'sidecars', 'cat_daemon', 'native_telemetry.mjs')).href);
+
+  // 14A: Quota JSON parsing matches real RetrieveUserQuotaSummary schema
+  const parsedGroups = nativeMod.parseNativeQuotaResponse({
+    response: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          description: 'Models within this group: Gemini Neon, Gemini Carbon',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.72, resetTime: '2026-12-27T11:10:54Z' },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.85, resetTime: '2026-12-25T07:36:25Z' },
+          ],
+        },
+      ],
+    },
+  });
+  assert.strictEqual(parsedGroups.length, 1, 'Parses native RetrieveUserQuotaSummary groups');
+  assert.strictEqual(parsedGroups[0].fiveHour.remainingFraction, 0.85, 'Parses 5h remainingFraction');
+  assert.strictEqual(parsedGroups[0].weekly.remainingFraction, 0.72, 'Parses weekly remainingFraction');
+  assert.ok(parsedGroups[0].weekly.resetAtMs > 0, 'Parses ISO resetTime to ms');
+
+  // 14B: Real SQLite gen_metadata protobuf parsing + mock LanguageServer fetch
+  if (nativeMod.isSqliteAvailable()) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scc-native-test-'));
+    const cid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const dbPath = path.join(tmpDir, `${cid}.db`);
+
+    const encVarint = (n) => {
+      const out = [];
+      let v = BigInt(n);
+      while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const encFieldVarint = (fn, val) => Buffer.concat([encVarint((fn << 3) | 0), encVarint(val)]);
+    const encFieldBytes = (fn, buf) => Buffer.concat([encVarint((fn << 3) | 2), encVarint(buf.length), buf]);
+
+    // Build synthetic Antigravity gen_metadata protobuf: 80,000 uncached + 70,000 cached + 1,000 reply / 200,000 max = 76%
+    const usageBuf = Buffer.concat([
+      encFieldVarint(2, 80000),
+      encFieldVarint(5, 70000),
+      encFieldVarint(3, 1200),
+      encFieldVarint(9, 200),
+      encFieldVarint(10, 1000),
+    ]);
+    const durBuf = Buffer.concat([encFieldVarint(1, 15), encFieldVarint(2, 0)]); // 15s -> 1200/15 = 80 tok/s
+    const m10Buf = encFieldVarint(4, 200000);
+    const m9Buf = encFieldBytes(10, m10Buf);
+    const m1Buf = Buffer.concat([
+      encFieldBytes(4, usageBuf),
+      encFieldBytes(9, m9Buf),
+      encFieldBytes(12, durBuf),
+      encFieldBytes(21, Buffer.from('Gemini Neon (High)', 'utf8')),
+    ]);
+    const topBuf = Buffer.concat([encFieldBytes(1, m1Buf), encFieldVarint(2, 5)]);
+
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);');
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(0, topBuf);
+    db.close();
+
+    const reader = nativeMod.createNativeTelemetryReader({
+      conversationDirs: [tmpDir],
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:1', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          response: {
+            groups: [
+              {
+                displayName: 'Gemini Models',
+                buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9 }],
+              },
+            ],
+          },
+        }),
+      }),
+    });
+
+    const snap = await reader.buildSnapshot(cid, { forceQuota: true });
+    assert.strictEqual(snap.contextDetected, true, 'Native reader detects SQLite conversation context');
+    assert.strictEqual(snap.contextPct, 76, `Native reader computes exact 76% context (got ${snap.contextPct})`);
+    assert.strictEqual(snap.tokPerSec, 80, `Native reader computes exact 80 tok/s (got ${snap.tokPerSec})`);
+    assert.strictEqual(snap.modelName, 'Gemini Neon (High)', 'Native reader extracts modelDisplayName');
+    assert.strictEqual(snap.groups.length, 1, 'Native reader fetches LS quota groups');
+
+    const emptySnap = await reader.buildSnapshot('');
+    assert.strictEqual(emptySnap.isNewConversation, true, 'Empty convId cleanly marks isNewConversation=true');
+    assert.strictEqual(emptySnap.contextDetected, false, 'Empty convId does not falsely report stale context');
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log('ALL v12.5 PURE ANTIGRAVITY NATIVE TELEMETRY + QUOTA + MODEL CUP + FOCUS TIMER + VISIBILITY + PERF SUITE TESTS PASSED!', {
+    version: pluginJson.version,
+    nativeTelemetry: '100% pure Antigravity SQLite + LanguageServer RetrieveUserQuotaSummary + native model DOM (zero external plugin dependency)',
+    pointerDedup: 'pointer-only, 1 stageRect read/move, 0 when hidden',
+    reviewTailScan: '0 layout reads on 80 historical Copy buttons',
+    initialMountSignalSync: '78% -> amber silently, then live crossings pat!',
+    quotaAndModel: '5h lantern 4-tier + smoke + soft relight; weekly jar 5-tier + empty sad + right-click emergency fish + refill anim; model tea-tag & effort garnish; 45m focus timer + stretch reminder',
+    visibilityPause: 'true 0-rAF / 0-interval background pause & instant foreground sync',
+    torsoLockedZeroRotations: batRots,
+  });
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
 });

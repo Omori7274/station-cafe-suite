@@ -14,6 +14,7 @@ const RUNTIME_FILES = [
   join('assets', 'logo.svg'),
   join('sidecars', 'cat_daemon', 'sidecar.json'),
   join('sidecars', 'cat_daemon', 'daemon.mjs'),
+  join('sidecars', 'cat_daemon', 'native_telemetry.mjs'),
   join('sidecars', 'cat_daemon', 'cat_widget.js'),
 ];
 

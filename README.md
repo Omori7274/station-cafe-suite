@@ -1,90 +1,124 @@
-# 深夜车站咖啡馆 · 主题 + 黑猫站长桌宠 + Obsidian Prism 视觉套装（Station Cafe Suite）
+# 深夜车站咖啡馆 · 主题 + 双端黑猫站长桌宠套装（Station Cafe Suite）
 
-为 Antigravity 打造的「深夜车站咖啡馆」完整视觉与桌面陪伴套装，包含**双插件 + Obsidian Prism 便携视觉预设**，一键安装即可在新设备 1:1 复原全套配色、背景壁纸（含曝光/遮罩参数）、Obsidian Prism 联动选项与活猫站长桌宠。
+为 Antigravity 打造的「深夜车站咖啡馆」完整视觉与双端桌宠陪伴套装，包含：
+- **Antigravity 深夜咖啡馆深色主题插件**（`plugins/station-cafe`）
+- **Antigravity 对话框内嵌黑猫站长插件**（`plugins/station-cafe-cat` · 纯原生遥测，零外部插件依赖）
+- **独立 Windows 桌面黑猫伴侣**（`desktop/` · `v3.3.2` · 双猫零重影接力 + 12 类原生叼物 + 空中暗木踏板）
+- **可选 Obsidian Prism 便携视觉预设**（`presets/obsidian-prism` · 不装也可完全独立运行）
+
+---
 
 ## 包含内容
 
 1. **`plugins/station-cafe`**（约 `545 KB`）
    - 深夜暖灯咖啡馆深色主题（藏青背景、微暖深木灰面板、奶油白正文、琥珀暖黄强调色与低饱和复古语法高亮）。
    - 内置高清氛围壁纸原图（`assets/station-cafe.jpg`）。
-2. **`plugins/station-cafe-cat`**（运行版约 `305 KB`，本仓库同时归档完整前端源码、回归测试与 11 张原画精灵表）
-   - 精细半像素（Hi-Bit）黑猫站长桌宠，全原生多帧躯干锁定局部动画，无悬停文字弹窗干扰。
-   - **上下文监控（v12.3.2）**：优先读取 **Obsidian Prism** 的脉冲栏上下文百分比与 `tok/s` 速率（已在 **Obsidian Prism `1.1.1`** 实测适配，若后续版本接口变化会自动回退到 `agy-beautify` 或静默显示「未检测到」）。首次加载及切换对话时静默对齐，短暂出现 `—` 占位符时保持原灯色，同一对话中新阈值连续稳定 `1.5s` 后猫猫才去拍灯。
-   - **新建对话智能避让**：检测到输入框顶边左侧存在「这台电脑 / 项目目录」胶囊条时，自动将小鱼干罐与铁路信号灯右移到胶囊右侧（空间极窄放不下时自动暂隐避让），离开新建对话后自动回退到最左侧。
-   - **左侧道具**：小鱼干零食罐（按住拖拽投喂）+ 日式三色铁路信号灯（上下文达 `70% / 90%` 时猫猫弹出 `!` 警觉并跑去亲手拍灯变黄/红；左键试灯，右键打开设置面板）。
-   - **右侧道具**：复古煤油提灯（实时轮廓受光与反向投影，点击灭灯后猫猫跑来拍亮）+ 热咖啡杯（点击续杯冒热气，触发闻咖啡嫌弃飞机耳 / 拍散热气）。
-   - **沉浸与低耗优化**：`19:00` 自动入夜光影切换、可选 Web Audio 站台小铜铃提示音（默认静音）、多窗口设置与假睡同步、离屏缓存与自适应降频、`12s` 稳态心跳 + `fs.watch` 热重载守护进程。
-3. **`presets/obsidian-prism`**（便携脱敏预设，不含第三方源码）
-   - `wallpaper.template.json`：完整保存你的 Obsidian Prism 壁纸光学参数（`stage: island`、`exposure: 0.36`、`dimOverlay: 0.5`、`zonalReadingMask: 0.94`、`zonalSidebarTrans: 0.72`、`surfaceCohesion: 0.75` 等）。由于 Obsidian Prism 的安全机制会拦截 `.gemini` 目录下的本地媒体，安装脚本会自动把 `station-cafe.jpg` 复制到系统图片目录 `Pictures/StationCafe/station-cafe.jpg` 并自动绑定路径（也可通过 `-WallpaperDir` / `WALLPAPER_DIR` 自定义目录）。
-   - `config.overrides.json`：自动为 Obsidian Prism 同步关键联动开关——`palette: "host"`（沿用深夜车站咖啡馆配色）、`themeOverride: "dark"`（锁定深色氛围）、`mascot: "off"`（关闭自带螃蟹避免和黑猫重叠）、`features.wallpaper: true`。
+
+2. **`plugins/station-cafe-cat`**（v12.5.0，运行版约 `365 KB`，本仓库归档完整源码、帧级单测与原画精灵表）
+   - **纯 Antigravity 原生遥测（零外部插件依赖）**：内置 Sidecar 直接通过 `node:sqlite` 只读解析会话库（上下文占比与流式 `tok/s`，并精确追踪后台任务 `task-*` 与子代理避免中途误摇铃）、直连本地 LanguageServer 获取 5h / 周额度与倒计时、直读原生模型选择器。
+   - **左侧道具**：小鱼干零食罐（联动周额度 5 档余量；拖出喂猫；`<5%` 断粮扒罐委屈彩蛋 + 右键晃罐强掉一条；周额度刷新满额庆祝）+ 日式三色铁路信号灯（上下文 `70% / 90%` 自动跑去拍灯变黄/红，右键打开设置浮层，自动避让新建对话顶部胶囊条）。
+   - **右侧道具**：复古煤油提灯（联动 5h 额度 4 档暖光，`<10%` 转为微弱余烬与细灰烟，刷新满额复亮庆祝）+ 热咖啡杯（模型色签与思考档位奶泡/小勺外饰，点击续杯开启 45 分钟专注计时，变凉触发伸懒腰休息提醒）。
+   - **稳定与低耗**：`19:00` 自动入夜光影、页面后台彻底暂停动画与轮询、SHA-256 哈希校验 `fs.watch` 热重载（无误报闪隐）。
+
+3. **`desktop/`（独立 Windows 桌面黑猫伴侣 `v3.3.2`）**
+   - **双猫无缝接力（零重影）**：原生 Win32 Z-order 遮挡检测——Antigravity 对话框露在屏幕上时桌面猫自动隐身交班；最小化、被遮挡或彻底关闭 Antigravity 后，桌面黑猫跳出常驻桌面。
+   - **12 类全手绘原生叼物 + 剪贴板文本/截图暂存**：Win32 `IOleDropTarget` 彻底隐藏资源管理器白色预览框，改为像素道具角标；拖文件到猫身中心松手默认叼住，上下左右划出十字 4 钮轮盘（动态槽：图片压缩 / 纯文本抄录 / 打包 `.zip`；左复制 / 右剪切 / 下安静复制路径）；同时支持一键把当前剪贴板文本或截图叼进嘴里，单击写回剪贴板、按住可直接拖出到任意文件夹。
+   - **任意高度隐形木板层 & 齐平暗木踏板**：拎猫放到屏幕任意高度松手即可定住高度平面，拥有与任务栏完全一致的全部玩法；走/跑时脚下实时升起端对端齐平的暗木踏板，扑跃萤火虫时仅在落点提前升起单块承接板；切回 Antigravity 再切出时准确恢复原平台坐标。
+   - **高效顺手的日常控制**：
+     - 右键猫身 6 槽轮盘：**小鱼干（随鼠标左键投喂）** / **萤火虫（真实抛物线扑捉 + 扑空像素 `?`）** / **叼剪贴板** / **原地待命（6 点正中，不散步不乱跑只做原地动作）** / **站长报时（快捷倒计时，可选常驻猫身旁或仅悬停显示）** / **小夜灯打盹**；
+     - 轮盘下方紧凑三段条 `[ ◀ 朝左 | 自动 | 朝右 ▶ ]`（以及鼠标中键一键翻转）：固定静止朝向，跑动/扑捉等动作时自动转向、结束后回正；
+     - **按住 `Alt` 键**：光标靠近猫身自动平滑淡化为 `24%` 半透明并全屏穿透，不挡底层按钮与文字；
+     - **双端联动 & 自愈**：同步 Antigravity 假睡、45 分钟咖啡专注计时（托盘可反向续杯）与 5h/周额度刷新满额庆祝；支持临时隐身、全屏与软件级免打扰黑名单、滚动运行日志（`desktop.log`）与渲染层崩溃自动重建。
+
+4. **`presets/obsidian-prism`**（可选便携脱敏预设，不含第三方源码）
+   - 保存壁纸曝光/遮罩光学参数与联动开关（安装时自动避开 `.gemini` 路径限制复制到 `Pictures/StationCafe/station-cafe.jpg`）。
 
 ---
 
-## 换新设备 1:1 复原步骤
+## 快速安装与使用
 
-### 前提条件
-- 已安装 Antigravity 客户端（**运行安装脚本前请先完全退出 Antigravity 客户端**，避免 Obsidian Prism 守护进程从内存回写覆盖刚合并的 `config.json`）
-- 已安装 **Node.js**（黑猫桌宠守护进程依赖 `node` 运行；日常使用不需要 Python）
-- 推荐先通过 **AGY Market** 或官方仓库（https://github.com/RMvdesi/obsidian-prism）安装 **Obsidian Prism**（已在 `1.1.1` 版本实测适配，用于渲染背景壁纸光学效果及提供上下文监控源）
+### 一、安装 Antigravity 主题 + 对话框黑猫插件
 
-### Windows（PowerShell）
-
-下载并解压本仓库（或 `git clone`）后，在目录中打开 PowerShell 运行：
+**前提条件**：已安装 Antigravity 客户端（运行脚本前建议先退出客户端）及 **Node.js 22.5+**。
 
 ```powershell
-# 默认安装精简运行版 + 自动还原 Obsidian Prism 壁纸与视觉预设
+# Windows (PowerShell)
+# 默认安装主题 + 对话框黑猫 + 可选 Obsidian Prism 预设
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-# 如需在新设备二次开发/改代码，追加 -Full 参数连同源码与原画一起安装
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Full
-
-# 如不想修改 Obsidian Prism 配置，可追加 -SkipPrism
+# 不使用 Obsidian Prism 时，追加 -SkipPrism 即可独立安装
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkipPrism
-```
 
-### macOS / Linux
+# 如需在新设备二次开发，追加 -Full 一并安装源码与原画
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Full
+```
 
 ```bash
+# macOS / Linux
 chmod +x ./install.sh
-./install.sh          # 默认精简运行版 + 自动还原 Obsidian Prism 预设
-# ./install.sh --full # 完整开发版
+./install.sh            # 或 ./install.sh --skip-prism / --full
 ```
 
-### 启用步骤
-1. **完全重启** Antigravity 客户端。
-2. 进入 **Customizations / Plugins** 页面，确认开启 `station-cafe`、`station-cafe-cat` 与 `obsidian-prism`（带 Sidecar 的插件首次装入默认可能关闭，需手动开启一次）。
-3. 在主题设置中选择 **「深夜车站咖啡馆」**。
-4. 如果你是先装本套装、**后来**才装 `obsidian-prism`，装完后再重新运行一次 `install.ps1` / `install.sh` 即可自动合并 `palette: host` 等选项（原有配置会自动备份为 `.bak`）。
+重启 Antigravity 后，在 **Customizations / Plugins** 确认开启 `station-cafe` 与 `station-cafe-cat`，并在主题设置中切换为 **「深夜车站咖啡馆」**。
 
 ---
 
-## 黑猫桌宠交互速查
+### 二、安装独立 Windows 桌面黑猫伴侣（两种方式）
 
-- **猫咪**：鼠标来回滑动抚摸蹭手｜左键单击萤火虫逗猫扑击｜左键双击召回右侧工位｜右键去提灯旁假睡/唤醒
-- **小鱼干罐**：按住拖出喂猫（拖到猫身上直接吃 / 放地上走或跑过来吃）
-- **煤油提灯**：点击熄灭，猫猫会好奇跑过去拍亮
-- **咖啡杯**：点击续杯冒热气，触发闻咖啡/拍热气互动
-- **铁路信号灯**：左键单击试灯预览（绿/黄/红）｜**右键单击打开桌宠设置浮层**（内含「交互速查」、免打扰、铜铃音效、阈值微调、19:00 昼夜光影与临时隐藏，左下角显示 `上下文监控：XX% (Prism)`）
+#### 方式 1：直接下载绿色便携版（推荐，无需 Node.js）
+1. 在本仓库右侧 **Releases** 页面下载最新的 `StationCafeCat-Portable-v3.3.2-win64.zip`（约 106 MB，内置完整运行时）。
+2. 解压后直接双击 `StationCafeCat\StationCafeCat.exe` 即可运行。
+3. 如需创建桌面快捷方式并开机自启，双击解压目录里的 **`安装快捷方式并开启开机自启.bat`**（卸载双击 **`卸载快捷方式与开机自启.bat`**）。
+
+#### 方式 2：从本仓库 `desktop/` 源码本地运行或打包
+```powershell
+cd desktop
+npm install
+
+# 直接开发启动
+npm start
+
+# 运行全链路自动化与渲染器帧级单测
+npm test
+
+# 重新编译 Win32 原生桥接 + 打包绿色 EXE + 导出便携 .zip（自动保留最近 2 版）
+npm run pack:portable
+```
+
+---
+
+## 交互速查
+
+### 对话框黑猫（Antigravity 内）
+- **猫咪**：悬停滑动抚摸蹭手｜左键单击放萤火虫｜左键双击回工位｜右键去提灯旁假睡/唤醒
+- **小鱼干罐**：按住拖出喂猫（拖到猫身直接吃 / 放地上跑去吃）｜断粮 `<5%` 点击触发扒罐委屈，右键晃罐强掉一条
+- **煤油提灯 / 咖啡杯 / 信号灯**：点提灯灭灯由猫拍亮｜点咖啡杯续杯开 45 分钟专注｜左键试信号灯、**右键信号灯打开设置浮层**
+
+### 桌面黑猫（Windows 独立伴侣）
+- **左键拎后颈拖动**：放到屏幕任意高度固定隐形木板层｜拖到屏幕最左/最右边缘贴边探头｜拖回底部回任务栏
+- **右键猫身**：6 槽微轮盘（鱼干 / 萤火虫 / 叼剪贴板 / 原地待命 / 站长报时 / 打盹）+ 底部朝向条 `[ ◀ 朝左 | 自动 | 朝右 ▶ ]`
+- **鼠标中键点猫身**：一键左右翻转并固定静止朝向
+- **按住 `Alt` 键**：猫身半透明并穿透鼠标，直接点击底层窗口内容
+- **拖入文件/文件夹到猫身**：中心松手叼住｜上/右/下/左划出展开十字快捷动作｜按住嘴边包裹可拖出到任意文件夹或软件
+- **托盘右键**：临时隐身、叼剪贴板、站长报时、续杯咖啡（双端同步）、原地待命、身体朝向、音量与软件免打扰黑名单、诊断与日志
 
 ---
 
 ## 日常二开与同步回仓库
 
 ```bash
-# 修改桌宠源码后打包与测试（纯 Node.js）
+# 对话框桌宠改完后打包与测试
 node plugins/station-cafe-cat/scripts/build_widget.mjs
 node plugins/station-cafe-cat/scripts/test_all.cjs
 
-# 如果改了本机 ~/.gemini/config/ 下的插件或调整了 Obsidian Prism 壁纸参数，可一键同步脱敏回本仓库
+# 一键将本机最新的主题、对话框猫、桌面端源码及脱敏预设同步回本仓库（自动剔除 node_modules / dist / release / 日志）
 node sync_from_local.mjs
 ```
-
-> 长期同步到 GitHub 建议使用 **GitHub Desktop** 或 `git` 命令行（网页拖拽上传只能新增/覆盖，无法自动删除已移除的旧文件）。
 
 ---
 
 ## 素材与许可说明
 
 - 本仓库代码采用 [MIT License](./LICENSE) 开源。
-- `plugins/station-cafe/assets/station-cafe.jpg` 及 `plugins/station-cafe-cat/assets/` 中的黑猫与道具半像素精灵素材为 AI 生成并经手工量化裁剪制作。
-- `presets/obsidian-prism/` 仅包含用户个人壁纸与视觉参数模板，不包含第三方插件代码。
+- `plugins/station-cafe/assets/station-cafe.jpg`、`plugins/station-cafe-cat/assets/` 与 `desktop/assets/` 中的半像素精灵素材为 AI 生成并经手工量化裁剪制作。
+- `presets/obsidian-prism/` 仅包含个人脱敏壁纸与视觉参数模板，不包含第三方插件代码。
