@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>站长报时 · 快捷倒计时</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #1a1621;
+      color: #f4e6cc;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .card {
+      width: 100%;
+      height: 100%;
+      padding: 14px 16px;
+      border: 1.5px solid rgba(235, 184, 110, 0.52);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffe2a4;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      -webkit-app-region: drag;
+    }
+    .close-x {
+      -webkit-app-region: no-drag;
+      background: transparent;
+      border: none;
+      color: #cbb590;
+      cursor: pointer;
+      font-size: 14px;
+      padding: 0 4px;
+    }
+    .close-x:hover { color: #fff; }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    label {
+      font-size: 12px;
+      color: #d8c3a0;
+      white-space: nowrap;
+    }
+    input {
+      background: rgba(12, 10, 16, 0.9);
+      border: 1px solid rgba(235, 184, 110, 0.42);
+      border-radius: 6px;
+      color: #fff6e5;
+      padding: 6px 8px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    input:focus { border-color: #ffd886; }
+    #mins { width: 76px; }
+    #note { flex: 1; min-width: 0; }
+    .presets {
+      display: flex;
+      gap: 6px;
+    }
+    .pill {
+      flex: 1;
+      background: rgba(235, 184, 110, 0.12);
+      border: 1px solid rgba(235, 184, 110, 0.34);
+      border-radius: 999px;
+      color: #f3dbb0;
+      font-size: 11px;
+      padding: 3px 0;
+      cursor: pointer;
+    }
+    .pill:hover {
+      background: rgba(235, 184, 110, 0.28);
+      color: #fff;
+    }
+    .mode-seg {
+      display: flex;
+      flex: 1;
+      gap: 4px;
+      background: rgba(12, 10, 16, 0.72);
+      border: 1px solid rgba(235, 184, 110, 0.32);
+      border-radius: 999px;
+      padding: 2px;
+    }
+    .mode-btn {
+      flex: 1;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: #cbb590;
+      font-size: 11px;
+      padding: 3px 6px;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: #c78b3b;
+      color: #19131c;
+      font-weight: 700;
+    }
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 8px;
+      margin-top: auto;
+    }
+    .btn {
+      padding: 5px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      border: 1px solid rgba(235, 184, 110, 0.45);
+      background: rgba(255, 255, 255, 0.06);
+      color: #e9d7b7;
+    }
+    .btn.danger {
+      margin-right: auto;
+      border-color: rgba(217, 83, 79, 0.65);
+      color: #f3a19e;
+      display: none;
+    }
+    .btn.danger.show { display: inline-block; }
+    .btn.danger:hover { background: rgba(217, 83, 79, 0.24); color: #fff; }
+    .btn.primary {
+      background: #c78b3b;
+      border-color: #f4c678;
+      color: #19131c;
+      font-weight: 700;
+    }
+    .btn.primary:hover { background: #dda04b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">
+      <span>⏰ 站长报时 · 快捷倒计时</span>
+      <button class="close-x" id="btn-x" title="关闭">✕</button>
+    </div>
+    <div class="presets">
+      <button class="pill" data-m="5">5 分钟</button>
+      <button class="pill" data-m="10">10 分钟</button>
+      <button class="pill" data-m="25">25 分钟</button>
+      <button class="pill" data-m="45">45 分钟</button>
+    </div>
+    <div class="row">
+      <label for="mins">分钟</label>
+      <input id="mins" type="number" min="1" max="480" step="1" value="15" />
+      <input id="note" type="text" maxlength="28" placeholder="备注（如：看外卖 / 开会）" />
+    </div>
+    <div class="row">
+      <label>显示</label>
+      <div class="mode-seg">
+        <button type="button" class="mode-btn" data-mode="always">始终显示在猫身旁</button>
+        <button type="button" class="mode-btn" data-mode="hover">仅悬停猫身显示</button>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn danger" id="btn-stop">取消当前倒计时</button>
+      <button class="btn" id="btn-cancel">关闭</button>
+      <button class="btn primary" id="btn-ok">开始报时</button>
+    </div>
+  </div>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    let displayMode = params.get('mode') === 'hover' ? 'hover' : 'always';
+    const hasActive = params.get('active') === '1';
+
+    const minsEl = document.getElementById('mins');
+    const noteEl = document.getElementById('note');
+    const stopBtn = document.getElementById('btn-stop');
+    const modeBtns = Array.from(document.querySelectorAll('.mode-btn'));
+
+    if (hasActive) stopBtn.classList.add('show');
+
+    function syncModeButtons() {
+      modeBtns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-mode') === displayMode));
+    }
+    syncModeButtons();
+
+    modeBtns.forEach((b) => {
+      b.addEventListener('click', () => {
+        displayMode = b.getAttribute('data-mode') === 'hover' ? 'hover' : 'always';
+        syncModeButtons();
+        window.stationDesktop?.sendAction('update_settings', { timerDisplayMode: displayMode });
+      });
+    });
+
+    document.querySelectorAll('.pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        minsEl.value = btn.getAttribute('data-m') || '15';
+        noteEl.focus();
+      });
+    });
+
+    function submit() {
+      const m = Math.max(1, Math.min(480, Number(minsEl.value) || 15));
+      const label = (noteEl.value || '').trim();
+      window.stationDesktop?.sendAction('start_quick_timer', { minutes: m, label, timerDisplayMode: displayMode });
+      window.close();
+    }
+
+    document.getElementById('btn-ok').addEventListener('click', submit);
+    stopBtn.addEventListener('click', () => {
+      window.stationDesktop?.sendAction('cancel_quick_timer', {});
+      window.close();
+    });
+    document.getElementById('btn-cancel').addEventListener('click', () => window.close());
+    document.getElementById('btn-x').addEventListener('click', () => window.close());
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submit();
+      else if (e.key === 'Escape') window.close();
+    });
+    minsEl.focus();
+    minsEl.select();
+  </script>
+</body>
+</html>
