@@ -12,11 +12,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Syntax check widget & daemon
+      - name: Syntax check widget, daemon & desktop modules
         run: |
           node --check plugins/station-cafe-cat/scripts/cat_widget.src.js
           node --check plugins/station-cafe-cat/sidecars/cat_daemon/cat_widget.js
           node --check plugins/station-cafe-cat/sidecars/cat_daemon/daemon.mjs
+          node --check plugins/station-cafe-cat/sidecars/cat_daemon/native_telemetry.mjs
+          for f in desktop/src/*/*.js; do node --check "$f"; done
       - name: Run cat widget regression suite
         run: node plugins/station-cafe-cat/scripts/test_all.cjs
       - name: Validate sanitized Obsidian Prism presets
