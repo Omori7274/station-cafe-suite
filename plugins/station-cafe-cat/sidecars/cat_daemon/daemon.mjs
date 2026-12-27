@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
@@ -20,7 +21,11 @@ const DAEMON_PATH = fileURLToPath(import.meta.url);
 const TELEMETRY_PATH = join(__dirname, 'native_telemetry.mjs');
 const WIDGET_PATH = join(__dirname, 'cat_widget.js');
 const LOG_PATH = join(__dirname, 'daemon.log');
-const DESKTOP_BRIDGE_PATH = join(homedir(), '.gemini', 'station-cafe-desktop', 'bridge.json');
+const DESKTOP_DIR = join(homedir(), '.gemini', 'station-cafe-desktop');
+const DESKTOP_BRIDGE_PATH = join(DESKTOP_DIR, 'bridge.json');
+const DESKTOP_LAUNCHER_PATH = join(DESKTOP_DIR, 'launcher.json');
+const DESKTOP_SETTINGS_PATH = join(DESKTOP_DIR, 'settings.json');
+const DESKTOP_FALLBACK_EXE = join(homedir(), '.gemini', 'antigravity', 'scratch', 'station-cafe-desktop', 'dist', 'StationCafeCat', 'StationCafeCat.exe');
 const RETRY_POLL_MS = 2500;   // Fast discovery while connecting / recovering
 const STEADY_POLL_MS = 12000; // Low-overhead steady heartbeat once cleanly mounted (~80% fewer wakeups)
 const TELEMETRY_POLL_MS = 2500; // Native Antigravity SQLite + LanguageServer quota sync
@@ -587,7 +592,74 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('uncaughtException', (err) => log(`uncaughtException: ${err?.message || err}`));
 process.on('unhandledRejection', (err) => log(`unhandledRejection: ${err?.message || err}`));
 
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function isDesktopCompanionRunning() {
+  try {
+    if (!existsSync(DESKTOP_BRIDGE_PATH)) return false;
+    const cfg = JSON.parse(readFileSync(DESKTOP_BRIDGE_PATH, 'utf8'));
+    return isPidAlive(cfg?.pid);
+  } catch {
+    return false;
+  }
+}
+
+function maybeAutoLaunchDesktopCompanion() {
+  if (process.platform !== 'win32') return false;
+  try {
+    let enabled = true;
+    let exePath = '';
+
+    if (existsSync(DESKTOP_SETTINGS_PATH)) {
+      try {
+        const st = JSON.parse(readFileSync(DESKTOP_SETTINGS_PATH, 'utf8'));
+        if (st && st.launchWithAntigravity === false) enabled = false;
+      } catch {}
+    }
+    if (existsSync(DESKTOP_LAUNCHER_PATH)) {
+      try {
+        const ln = JSON.parse(readFileSync(DESKTOP_LAUNCHER_PATH, 'utf8'));
+        if (ln && ln.launchWithAntigravity === false) enabled = false;
+        if (ln && typeof ln.exePath === 'string' && ln.exePath.trim() && existsSync(ln.exePath.trim())) {
+          exePath = ln.exePath.trim();
+        }
+      } catch {}
+    }
+
+    if (!enabled) return false;
+    if (isDesktopCompanionRunning()) return false;
+
+    if (!exePath && existsSync(DESKTOP_FALLBACK_EXE)) {
+      exePath = DESKTOP_FALLBACK_EXE;
+    }
+    if (!exePath) return false;
+
+    const child = spawn(exePath, [], {
+      cwd: dirname(exePath),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    log(`Auto-launched desktop companion with Antigravity -> ${exePath}`);
+    return true;
+  } catch (err) {
+    log(`Failed to auto-launch desktop companion: ${err?.message || err}`);
+    return false;
+  }
+}
+
 log('Station Cafe Cat Daemon started (native telemetry + 12s steady heartbeat + fs.watch hot-reload)');
+maybeAutoLaunchDesktopCompanion();
 startWidgetWatcher();
 scheduleTelemetryPoll();
 void syncOnce();
