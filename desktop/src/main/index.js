@@ -139,6 +139,7 @@ let holdingFishActive = false;
 let altKeyDown = false;
 let altGhostActive = false;
 let timerPromptWin = null;
+let hideOverlayTimer = null;
 let carryDragOutActive = false;
 let carryDragOutEndedAt = 0;
 let menuOpen = false;
@@ -192,15 +193,19 @@ function getActiveDisplay() {
 function getDisplayMetrics(dispOpt = null) {
   const disp = dispOpt || getActiveDisplay();
   const b = disp.bounds;
-  // Keep overlay 1px shorter than full monitor height so Windows 11 DWM & GPU/game overlays (e.g. NVIDIA)
-  // never treat the transparent overlay as a borderless-fullscreen window and paint a white caption bar.
+  const wa = disp.workArea;
+  // Keep overlay cleanly shorter than full monitor height (workArea + 10px over top of taskbar)
+  // so Windows 11 DWM & GPU overlays (e.g. NVIDIA) never treat it as a borderless-fullscreen surface.
+  const overlayH = (wa.y === b.y && wa.height < b.height)
+    ? Math.min(b.height - 2, wa.height + 10)
+    : Math.max(200, b.height - 2);
   lastWinBounds = {
     x: b.x,
     y: b.y,
     width: b.width,
-    height: Math.max(200, b.height - 1),
+    height: overlayH,
   };
-  lastWorkArea = { ...disp.workArea };
+  lastWorkArea = { ...wa };
   return {
     id: disp.id,
     bounds: lastWinBounds,
@@ -212,6 +217,50 @@ function getDisplayMetrics(dispOpt = null) {
     workRight: lastWorkArea.x + lastWorkArea.width - lastWinBounds.x,
     workBottom: lastWorkArea.y + lastWorkArea.height - lastWinBounds.y,
   };
+}
+
+function getOverlayHwndString() {
+  if (!overlayWin || overlayWin.isDestroyed()) return '';
+  try {
+    const buf = overlayWin.getNativeWindowHandle();
+    if (!buf || buf.length < 4) return '';
+    return (buf.length >= 8 ? buf.readBigUInt64LE(0) : BigInt(buf.readUInt32LE(0))).toString();
+  } catch {
+    return '';
+  }
+}
+
+function hardenOverlayWin() {
+  const hwnd = getOverlayHwndString();
+  if (hwnd) void winBridge.hardenOverlayWindow(hwnd);
+}
+
+function syncOverlayWindowVisibility(info = null) {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  if (hideOverlayTimer) {
+    clearTimeout(hideOverlayTimer);
+    hideOverlayTimer = null;
+  }
+  const hidden = isHiddenHandoffMode(handoff.mode);
+  if (hidden) {
+    const delayMs = info?.returningToAg ? 460 : 0;
+    if (delayMs > 0) {
+      hideOverlayTimer = setTimeout(() => {
+        hideOverlayTimer = null;
+        if (overlayWin && !overlayWin.isDestroyed() && isHiddenHandoffMode(handoff.mode)) {
+          try { overlayWin.hide(); } catch {}
+        }
+      }, delayMs);
+    } else {
+      try { overlayWin.hide(); } catch {}
+    }
+    return;
+  }
+  if (!overlayWin.isVisible()) {
+    try { overlayWin.showInactive(); } catch {}
+    try { overlayWin.setAlwaysOnTop(true, 'screen-saver'); } catch {}
+  }
+  hardenOverlayWin();
 }
 
 function switchToDisplayIfNeeded(targetDisp, force = false) {
@@ -226,6 +275,7 @@ function switchToDisplayIfNeeded(targetDisp, force = false) {
   try {
     overlayWin.setBounds(m.bounds, false);
   } catch {}
+  hardenOverlayWin();
   sendToRenderer('desktop:environment', {
     display: m,
     perchWindows: lastDipWinRects,
@@ -481,7 +531,12 @@ function createOverlayWindow() {
 
   overlayWin.loadFile(RENDERER_HTML);
   overlayWin.once('ready-to-show', () => {
-    overlayWin.showInactive();
+    hardenOverlayWin();
+    if (!isHiddenHandoffMode(handoff.mode)) {
+      overlayWin.showInactive();
+      overlayWin.setAlwaysOnTop(true, 'screen-saver');
+      hardenOverlayWin();
+    }
     bus.sendStageCommand('handoff_mode', {
       mode: handoff.mode,
       prevMode: handoff.mode,
@@ -528,6 +583,7 @@ function createOverlayWindow() {
     if (!overlayWin || overlayWin.isDestroyed()) return;
     const nm = getDisplayMetrics();
     overlayWin.setBounds(nm.bounds, false);
+    hardenOverlayWin();
     sendToRenderer('desktop:environment', { display: nm, perchWindows: lastDipWinRects });
   };
   screen.on('display-metrics-changed', refreshBounds);
@@ -624,6 +680,7 @@ async function recoverWorkspaceAndBridge(reason = 'manual') {
       const nm = getDisplayMetrics();
       overlayWin.setBounds(nm.bounds, false);
       overlayWin.setAlwaysOnTop(true, 'screen-saver');
+      hardenOverlayWin();
       sendToRenderer('desktop:environment', {
         display: nm,
         perchWindows: lastDipWinRects,
@@ -947,6 +1004,7 @@ function wireDomainBus() {
   });
 
   bus.on('handoff:mode', (info) => {
+    syncOverlayWindowVisibility(info);
     const dipExit = info.exitRect ? physRectToLocalDip(info.exitRect) : null;
     bus.sendStageCommand('handoff_mode', { ...info, exitRect: dipExit });
     rebuildTrayMenu();
@@ -1009,6 +1067,7 @@ function wireDomainBus() {
 
   winBridge.on('ready', () => {
     void winBridge.setAudioMonitor(Boolean(settings.musicGrooveEnabled));
+    hardenOverlayWin();
   });
 
   winBridge.on('audio_meter', (sample) => {

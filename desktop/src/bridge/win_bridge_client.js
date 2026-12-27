@@ -185,6 +185,16 @@ class WinBridgeClient extends EventEmitter {
     }
   }
 
+  async hardenOverlayWindow(hwnd = '') {
+    try {
+      if (!hwnd) return false;
+      const res = await this.call('harden_overlay_window', { hwnd: String(hwnd) });
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+
   async setClipboardFiles(paths, mode = 'copy') {
     try {
       const res = await this.call('clipboard_set_files', {

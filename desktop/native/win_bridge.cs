@@ -113,6 +113,12 @@ namespace StationCafeWinBridge
         [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
         private static extern IntPtr GetWindowLong32(IntPtr hWnd, int nIndex);
 
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern IntPtr SetWindowLong32(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
         public static long GetWindowLongVal(IntPtr hWnd, int nIndex)
         {
             return IntPtr.Size == 8
@@ -120,11 +126,21 @@ namespace StationCafeWinBridge
                 : GetWindowLong32(hWnd, nIndex).ToInt64();
         }
 
+        public static long SetWindowLongVal(IntPtr hWnd, int nIndex, long value)
+        {
+            return IntPtr.Size == 8
+                ? SetWindowLongPtr64(hWnd, nIndex, new IntPtr(value)).ToInt64()
+                : SetWindowLong32(hWnd, nIndex, new IntPtr((int)value)).ToInt64();
+        }
+
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -1257,6 +1273,51 @@ namespace StationCafeWinBridge
             return ok;
         }
 
+        private static bool HardenOverlayWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !NativeMethods.IsWindow(hWnd)) return false;
+            const long WS_POPUP = 0x80000000L;
+            const long WS_CAPTION_BITS = 0x00CF0000L;
+            const long WS_EX_FRAME_BITS = 0x00000301L;
+            const uint SWP_NOSIZE = 0x0001;
+            const uint SWP_NOMOVE = 0x0002;
+            const uint SWP_NOZORDER = 0x0004;
+            const uint SWP_NOACTIVATE = 0x0010;
+            const uint SWP_FRAMECHANGED = 0x0020;
+
+            long style = NativeMethods.GetWindowLongVal(hWnd, NativeMethods.GWL_STYLE);
+            long newStyle = (style & ~WS_CAPTION_BITS) | WS_POPUP;
+            if (newStyle != style)
+            {
+                NativeMethods.SetWindowLongVal(hWnd, NativeMethods.GWL_STYLE, newStyle);
+            }
+
+            long ex = NativeMethods.GetWindowLongVal(hWnd, NativeMethods.GWL_EXSTYLE);
+            long newEx = (ex & ~WS_EX_FRAME_BITS) | NativeMethods.WS_EX_TOOLWINDOW;
+            if (newEx != ex)
+            {
+                NativeMethods.SetWindowLongVal(hWnd, NativeMethods.GWL_EXSTYLE, newEx);
+            }
+
+            int ncPolicyDisabled = 1; // DWMNCRP_DISABLED
+            NativeMethods.DwmSetWindowAttribute(hWnd, 2, ref ncPolicyDisabled, 4);
+            int cornerDoNotRound = 1; // DWMWCP_DONOTROUND (Win11)
+            NativeMethods.DwmSetWindowAttribute(hWnd, 33, ref cornerDoNotRound, 4);
+            int borderNone = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE (Win11)
+            NativeMethods.DwmSetWindowAttribute(hWnd, 34, ref borderNone, 4);
+
+            if (newStyle != style || newEx != ex)
+            {
+                NativeMethods.SetWindowPos(
+                    hWnd,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                );
+            }
+            return true;
+        }
+
         private static Dictionary<string, object> HandleCommand(string method, Dictionary<string, object> p)
         {
             switch (method)
@@ -1313,6 +1374,17 @@ namespace StationCafeWinBridge
                     }
                     Interlocked.Exchange(ref _trackedHwndVal, hv);
                     return new Dictionary<string, object> { { "trackedHwnd", hv.ToString() } };
+                }
+
+                case "harden_overlay_window":
+                {
+                    long hv = 0;
+                    if (p != null && p.ContainsKey("hwnd"))
+                    {
+                        long.TryParse(Convert.ToString(p["hwnd"]), out hv);
+                    }
+                    bool ok = hv != 0 && HardenOverlayWindow(new IntPtr(hv));
+                    return new Dictionary<string, object> { { "ok", ok } };
                 }
 
                 case "clipboard_set_files":
