@@ -643,14 +643,25 @@ function maybeAutoLaunchDesktopCompanion() {
     }
     if (!exePath) return false;
 
-    const child = spawn(exePath, [], {
+    // Antigravity runs this sidecar via Electron with ELECTRON_RUN_AS_NODE=1 & a Job Object.
+    // 1) Strip Electron/Node injection env vars so StationCafeCat.exe never boots in Node mode.
+    // 2) Hand off launch to Windows Desktop Shell (explorer.exe) so StationCafeCat.exe runs
+    //    in Explorer's clean desktop environment & process tree (survives Antigravity exit!).
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.ELECTRON_RUN_AS_NODE;
+    delete cleanEnv.ELECTRON_NO_ASAR;
+    delete cleanEnv.ATOM_SHELL_INTERNAL_RUN_AS_NODE;
+    delete cleanEnv.NODE_OPTIONS;
+
+    const child = spawn('explorer.exe', [exePath], {
       cwd: dirname(exePath),
+      env: cleanEnv,
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     });
     child.unref();
-    log(`Auto-launched desktop companion with Antigravity -> ${exePath}`);
+    log(`Auto-launched desktop companion via explorer.exe -> ${exePath}`);
     return true;
   } catch (err) {
     log(`Failed to auto-launch desktop companion: ${err?.message || err}`);
