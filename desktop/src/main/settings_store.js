@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
   breakMinutes: 45,
   idleSleepMinutes: 5,
   launchAtLogin: false,
+  launchWithAntigravity: true, // auto-launch StationCafeCat.exe when Antigravity starts (stays alive independently on close)
   // Persisted dock pose & relative position across restarts
   dockSurface: 'taskbar',      // 'taskbar' | 'shelf' | 'peek_left' | 'peek_right'
   dockXRatio: 0.86,            // 0.05 .. 0.95 along workArea width
@@ -86,6 +87,7 @@ function normalizeSettings(raw) {
     breakMinutes: Math.max(15, Math.min(120, Math.round(Number(src.breakMinutes) || DEFAULT_SETTINGS.breakMinutes))),
     idleSleepMinutes: Math.max(1, Math.min(60, Math.round(Number(src.idleSleepMinutes) || DEFAULT_SETTINGS.idleSleepMinutes))),
     launchAtLogin: Boolean(src.launchAtLogin),
+    launchWithAntigravity: src.launchWithAntigravity === undefined ? DEFAULT_SETTINGS.launchWithAntigravity : Boolean(src.launchWithAntigravity),
     dockSurface,
     dockXRatio,
     dockPeekYRatio,

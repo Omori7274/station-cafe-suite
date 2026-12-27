@@ -50,7 +50,7 @@ async function run() {
   const saved = saveSettings({
     scale: 2.0, breakMinutes: 30, bellVolume: 'soft', muteUntil: 1800000000000,
     musicGrooveEnabled: false, followActiveDisplay: true, stayInPlace: true,
-    facingLock: 'left', timerDisplayMode: 'hover',
+    facingLock: 'left', timerDisplayMode: 'hover', launchWithAntigravity: false,
     dndBlacklist: ['PowerPNT.EXE', 'obs64', 'powerpnt'],
     dockSurface: 'shelf', dockXRatio: 0.72, dockPeekYRatio: 0.48, dockShelfYRatio: 0.36,
   }, tmpCfg);
@@ -62,6 +62,8 @@ async function run() {
   assert.strictEqual(saved.stayInPlace, true, 'Persists stayInPlace stationary mode');
   assert.strictEqual(saved.facingLock, 'left', 'Persists facingLock preference');
   assert.strictEqual(saved.timerDisplayMode, 'hover', 'Persists timerDisplayMode preference');
+  assert.strictEqual(saved.launchWithAntigravity, false, 'Persists launchWithAntigravity opt-out');
+  assert.strictEqual(normalizeSettings({}).launchWithAntigravity, true, 'Defaults launchWithAntigravity to true');
   assert.deepStrictEqual(saved.dndBlacklist, ['powerpnt', 'obs64'], 'Normalizes & deduplicates per-app DND blacklist');
   assert.strictEqual('fileDropMode' in saved, false, 'Removed legacy unused fileDropMode');
   assert.strictEqual('allowWindowPerch' in saved, false, 'Removed obsolete auto-window-perch setting');

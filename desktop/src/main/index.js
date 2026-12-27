@@ -22,7 +22,32 @@ const APP_ICON_PATH = path.join(ROOT_DIR, 'assets', 'icon.ico');
 const RENDERER_HTML = path.join(ROOT_DIR, 'src', 'renderer', 'index.html');
 const TIMER_PROMPT_HTML = path.join(ROOT_DIR, 'src', 'renderer', 'timer_prompt.html');
 const LOG_FILE = path.join(SETTINGS_DIR, 'desktop.log');
+const LAUNCHER_FILE = path.join(SETTINGS_DIR, 'launcher.json');
 const MAX_LOG_BYTES = 200 * 1024;
+
+function writeLauncherManifest() {
+  try {
+    fs.mkdirSync(SETTINGS_DIR, { recursive: true });
+    let prevExe = '';
+    try {
+      if (fs.existsSync(LAUNCHER_FILE)) {
+        const old = JSON.parse(fs.readFileSync(LAUNCHER_FILE, 'utf8'));
+        if (old && typeof old.exePath === 'string' && fs.existsSync(old.exePath)) prevExe = old.exePath;
+      }
+    } catch {}
+    const exePath = app.isPackaged ? process.execPath : prevExe;
+    const payload = {
+      version: 1,
+      exePath,
+      devRootDir: app.isPackaged ? '' : ROOT_DIR,
+      launchWithAntigravity: Boolean(settings.launchWithAntigravity),
+      updatedAt: Date.now(),
+    };
+    const tmp = `${LAUNCHER_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, LAUNCHER_FILE);
+  } catch {}
+}
 
 let rendererCrashTimestamps = [];
 let rendererRecoveryCount = 0;
@@ -166,7 +191,15 @@ function getActiveDisplay() {
 
 function getDisplayMetrics(dispOpt = null) {
   const disp = dispOpt || getActiveDisplay();
-  lastWinBounds = { ...disp.bounds };
+  const b = disp.bounds;
+  // Keep overlay 1px shorter than full monitor height so Windows 11 DWM & GPU/game overlays (e.g. NVIDIA)
+  // never treat the transparent overlay as a borderless-fullscreen window and paint a white caption bar.
+  lastWinBounds = {
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: Math.max(200, b.height - 1),
+  };
   lastWorkArea = { ...disp.workArea };
   return {
     id: disp.id,
@@ -400,6 +433,9 @@ function applySettingsPatch(patch) {
       });
     } catch {}
   }
+  if (patch.launchWithAntigravity !== undefined) {
+    writeLauncherManifest();
+  }
   bus.sendStageCommand('settings', { settings });
   rebuildTrayMenu();
 }
@@ -411,15 +447,19 @@ function createOverlayWindow() {
     y: m.bounds.y,
     width: m.bounds.width,
     height: m.bounds.height,
+    title: '',
     icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
     transparent: true,
     backgroundColor: '#00000000',
     frame: false,
+    thickFrame: false,
     hasShadow: false,
     resizable: false,
     movable: false,
     minimizable: false,
     maximizable: false,
+    fullscreenable: false,
+    autoHideMenuBar: true,
     skipTaskbar: true,
     alwaysOnTop: true,
     focusable: false,
@@ -432,6 +472,8 @@ function createOverlayWindow() {
     },
   });
 
+  overlayWin.removeMenu();
+  overlayWin.setMenuBarVisibility(false);
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
   overlayWin.setIgnoreMouseEvents(true);
@@ -845,6 +887,12 @@ function rebuildTrayMenu() {
         { label: '标准（1.5×）', type: 'radio', checked: settings.scale < 1.85, click: () => applySettingsPatch({ scale: 1.5 }) },
         { label: '大号（2.0×）', type: 'radio', checked: settings.scale >= 1.85, click: () => applySettingsPatch({ scale: 2.0 }) },
       ],
+    },
+    {
+      label: '随 Antigravity 启动自动打开',
+      type: 'checkbox',
+      checked: settings.launchWithAntigravity,
+      click: (item) => applySettingsPatch({ launchWithAntigravity: item.checked }),
     },
     {
       label: '开机自动启动',
@@ -1357,6 +1405,7 @@ app.whenReady().then(async () => {
         stayInPlace: settings.stayInPlace,
         facingLock: settings.facingLock,
         timerDisplayMode: settings.timerDisplayMode,
+        launchWithAntigravity: settings.launchWithAntigravity,
         musicGrooveEnabled: settings.musicGrooveEnabled,
         dockSurface: settings.dockSurface,
       },
@@ -1390,6 +1439,7 @@ app.whenReady().then(async () => {
     setTimeout(() => void recoverWorkspaceAndBridge('screen_unlock'), 900);
   });
 
+  writeLauncherManifest();
   appendDesktopLog('INFO', `StationCafeCat v${app.getVersion()} started (pid=${process.pid}, stayInPlace=${settings.stayInPlace})`);
   createOverlayWindow();
   winBridge.start();
