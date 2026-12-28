@@ -3,7 +3,7 @@
 为 Antigravity 打造的「深夜车站咖啡馆」完整视觉与双端桌宠陪伴套装，包含：
 - **Antigravity 深夜咖啡馆深色主题插件**（`plugins/station-cafe`）
 - **Antigravity 对话框内嵌黑猫站长插件**（`plugins/station-cafe-cat` · 纯原生遥测，零外部插件依赖）
-- **独立 Windows 桌面黑猫伴侣**（`desktop/` · `v3.3.8` · 双猫零重影接力 + 随 Antigravity 自启 + 12 类原生叼物 + 空中暗木踏板）
+- **独立 Windows 桌面黑猫伴侣**（`desktop/` · `v3.3.9` · 双猫零重影接力 + 随 Antigravity 自启 + 12 类原生叼物 + 空中暗木踏板）
 - **可选 Obsidian Prism 便携视觉预设**（`presets/obsidian-prism` · 不装也可完全独立运行）
 
 ---
@@ -20,7 +20,7 @@
    - **右侧道具**：复古煤油提灯（联动 5h 额度 4 档暖光，`<10%` 转为微弱余烬与细灰烟，刷新满额复亮庆祝）+ 热咖啡杯（模型色签与思考档位奶泡/小勺外饰，点击续杯开启 45 分钟专注计时，变凉触发伸懒腰休息提醒）。
    - **稳定与低耗**：`19:00` 自动入夜光影、页面后台彻底暂停动画与轮询、SHA-256 哈希校验 `fs.watch` 热重载（无误报闪隐）。
 
-3. **`desktop/`（独立 Windows 桌面黑猫伴侣 `v3.3.8`）**
+3. **`desktop/`（独立 Windows 桌面黑猫伴侣 `v3.3.9`）**
    - **双猫无缝接力 + 随 Antigravity 自动启动**：原生 Win32 Z-order 遮挡检测——Antigravity 对话框露在屏幕上时桌面猫自动隐身交班；最小化、被遮挡或彻底关闭 Antigravity 后，桌面黑猫跳出常驻桌面；运行过一次 `.exe` 后即自动记录路径，后续每次打开 Antigravity 时自动以独立进程拉起桌面猫（托盘可随时开关「随 Antigravity 启动自动打开」，关掉 Antigravity 后桌面猫不受影响继续留守）。
    - **12 类全手绘原生叼物 + 剪贴板文本/截图暂存**：Win32 `IOleDropTarget` 彻底隐藏资源管理器白色预览框，改为像素道具角标；拖文件到猫身中心松手默认叼住，上下左右划出十字 4 钮轮盘（动态槽：图片压缩 / 纯文本抄录 / 打包 `.zip`；左复制 / 右剪切 / 下安静复制路径）；同时支持一键把当前剪贴板文本或截图叼进嘴里，单击写回剪贴板、按住可直接拖出到任意文件夹。
    - **任意高度隐形木板层 & 齐平暗木踏板**：拎猫放到屏幕任意高度松手即可定住高度平面，拥有与任务栏完全一致的全部玩法；走/跑时脚下实时升起端对端齐平的暗木踏板，扑跃萤火虫时仅在落点提前升起单块承接板；切回 Antigravity 再切出时准确恢复原平台坐标。
@@ -50,7 +50,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkipPrism
 
 # 如需一条命令同时安装桌面端便携伴侣（本地 ZIP 或 GitHub Releases 自动拉取，自动写入随 Antigravity 自启）
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithDesktop -DesktopZipPath ".\StationCafeCat-Portable-v3.3.8-win64.zip"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithDesktop -DesktopZipPath ".\StationCafeCat-Portable-v3.3.9-win64.zip"
 # 或指定仓库名自动拉取最新 Release：
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithDesktop -Repo "你的用户名/station-cafe-suite"
 
@@ -71,7 +71,7 @@ chmod +x ./install.sh
 ### 二、安装独立 Windows 桌面黑猫伴侣（两种方式）
 
 #### 方式 1：直接下载绿色便携版（推荐，无需 Node.js）
-1. 在本仓库右侧 **Releases** 页面下载最新的 `StationCafeCat-Portable-v3.3.8-win64.zip`（约 106 MB，内置完整运行时）。
+1. 在本仓库右侧 **Releases** 页面下载最新的 `StationCafeCat-Portable-v3.3.9-win64.zip`（约 106 MB，内置完整运行时）。
 2. 解压后直接双击 `StationCafeCat\StationCafeCat.exe` 即可运行。
 3. 如需创建桌面快捷方式并开机自启，双击解压目录里的 **`安装快捷方式并开启开机自启.bat`**（卸载双击 **`卸载快捷方式与开机自启.bat`**）。
 
@@ -93,7 +93,7 @@ npm run pack:portable
 ```
 
 #### 方式 3：GitHub Actions 自动发版（推荐）
-本仓库已内置双系统 CI（`.github/workflows/test.yml`：Linux 插件单测 + Windows 桌面端单测与安装脚本冒烟）与自动发版流（`.github/workflows/release.yml`）：推送 `v*` 标签（如 `v3.3.8`）或在 GitHub Actions 手动触发后，云端 Windows Runner 会自动跑完全部测试、打包 `StationCafeCat-Portable-v*.zip` 与 `SHA256SUMS.txt` 并发布到 GitHub Releases。
+本仓库已内置双系统 CI（`.github/workflows/test.yml`：Linux 插件单测 + Windows 桌面端单测与安装脚本冒烟）与自动发版流（`.github/workflows/release.yml`）：推送 `v*` 标签（如 `v3.3.9`）或在 GitHub Actions 手动触发后，云端 Windows Runner 会自动跑完全部测试、打包 `StationCafeCat-Portable-v*.zip` 与 `SHA256SUMS.txt` 并发布到 GitHub Releases。
 
 ---
 

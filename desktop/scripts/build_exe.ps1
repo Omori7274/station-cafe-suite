@@ -63,7 +63,9 @@ Copy-Item -Path (Join-Path $Root 'native\bin\win_bridge.exe') -Destination (Join
 
 # 5. Embed black cat icon & Windows version metadata directly into StationCafeCat.exe via rcedit (with retry for AV lock)
 if (Test-Path $IconPath) {
-  node -e "
+  Push-Location $Root
+  try {
+    node -e "
     const { rcedit } = require('rcedit');
     const exe = process.argv[1];
     const ico = process.argv[2];
@@ -92,7 +94,10 @@ if (Test-Path $IconPath) {
       }
     })();
   " $ExePath $IconPath $pkg.version
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  } finally {
+    Pop-Location
+  }
 }
 
 Write-Host "Built standalone Windows app -> $ExePath"

@@ -1,6 +1,6 @@
 {
   "name": "station-cafe-desktop",
-  "version": "3.3.8",
+  "version": "3.3.9",
   "description": "深夜车站黑猫站长 · 独立高扩展 Windows 桌面伴侣（Electron + Win32 JSON-RPC Bridge + Event Bus + Plug-in Providers）",
   "main": "src/main/index.js",
   "scripts": {

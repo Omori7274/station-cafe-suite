@@ -480,26 +480,26 @@ def build_all():
         cut_x = find_vertical_cut_edge_x(raw)
         tr = raw.crop((0, 0, min(raw.width, cut_x + 1), raw.height))
         tw = max(16, int(round(tr.width * (50 / tr.height))))
-        px2 = crisp_2x_sprite(tr, tw, 50)
-        bundle['sprites'][f'peek_{idx}'] = to_data_uri(place_on_canvas_2x(px2, CAT_W - tw, (CAT_H - 50) // 2))
+        px_1x = hibit_pixelize(tr, tw, 50, pal_v24)
+        bundle['sprites'][f'peek_{idx}'] = to_data_uri(place_on_canvas(px_1x, CAT_W - tw, (CAT_H - 50) // 2))
 
     ring_trimmed = [r.crop((0, 0, min(r.width, find_vertical_cut_edge_x(r) + 1), r.height)) for r in raw_rings]
     ring_scale = 53.0 / ring_trimmed[0].height
     for idx, tr in enumerate(ring_trimmed):
         tw, th = max(20, int(round(tr.width * ring_scale))), max(20, int(round(tr.height * ring_scale)))
-        px2 = crisp_2x_sprite(tr, tw, th, alpha_th=92)
+        px_1x = hibit_pixelize(tr, tw, th, pal_v24, preserve_bright_sparkles=True)
         y0 = max(2, min(CAT_H - th - 2, 17 if idx != 2 else 16))
-        bundle['sprites'][f'peek_ring_{idx}'] = to_data_uri(place_on_canvas_2x(px2, CAT_W - tw, y0))
+        bundle['sprites'][f'peek_ring_{idx}'] = to_data_uri(place_on_canvas(px_1x, CAT_W - tw, y0))
 
     carry_walk_ims = {}
     for idx, raw in enumerate(raw_walks):
         tw = max(24, int(round(raw.width * (50 / raw.height))))
         px_1x = hibit_pixelize(raw, tw, 50, pal_v24)
-        carry_walk_ims[f'carry_walk_{idx}'] = place_on_canvas(px_1x, 27, LEDGE_Y - 50)
-        px2 = crisp_2x_sprite(raw, tw, 50)
-        bundle['sprites'][f'carry_walk_{idx}'] = to_data_uri(place_on_canvas_2x(px2, 27, LEDGE_Y - 50))
+        placed = place_on_canvas(px_1x, 27, LEDGE_Y - 50)
+        carry_walk_ims[f'carry_walk_{idx}'] = placed
+        bundle['sprites'][f'carry_walk_{idx}'] = to_data_uri(placed)
 
-    # 4. Seated & offering carry poses (carry_hold_0, carry_bite_0)
+    # 4. Seated & offering carry poses (carry_hold_0, carry_bite_0) — unified 1x hibit_pixelize matching base cat!
     im_sit = Image.open(SRC_DIR / 'v25_carry_sit.jpg').convert('RGB')
     sw, sh = im_sit.size
     raw_hold = chroma_key(im_sit.crop((0, 0, sw // 2, sh)))
@@ -509,18 +509,12 @@ def build_all():
     tw_h = max(20, int(round(raw_hold.width * (59 / raw_hold.height))))
     px_hold_1x = hibit_pixelize(raw_hold, tw_h, 59, pal_sit)
     im_hold = place_on_canvas(px_hold_1x, 55.0 - find_head_cx(px_hold_1x), LEDGE_Y - 59 + 4)
-    px_hold_2x = crisp_2x_sprite(raw_hold, tw_h, 59)
-    bundle['sprites']['carry_hold_0'] = to_data_uri(
-        place_on_canvas_2x(px_hold_2x, 55.0 - find_head_cx(px_hold_2x) / 2.0, LEDGE_Y - 59 + 4)
-    )
+    bundle['sprites']['carry_hold_0'] = to_data_uri(im_hold)
 
     tw_b = max(20, int(round(raw_bite.width * (55 / raw_bite.height))))
     px_bite_1x = hibit_pixelize(raw_bite, tw_b, 55, pal_sit)
     im_bite = place_on_canvas(px_bite_1x, 53.0 - find_head_cx(px_bite_1x), LEDGE_Y - 55)
-    px_bite_2x = crisp_2x_sprite(raw_bite, tw_b, 55)
-    bundle['sprites']['carry_bite_0'] = to_data_uri(
-        place_on_canvas_2x(px_bite_2x, 53.0 - find_head_cx(px_bite_2x) / 2.0, LEDGE_Y - 55)
-    )
+    bundle['sprites']['carry_bite_0'] = to_data_uri(im_bite)
 
     # 5. 12 File-type pixel props + 44x44 drag icons + clean empty-mouth bases & ':3' lips (kept intact)
     DRAG_ICONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -554,19 +548,20 @@ def build_all():
         bundle['sprites'][base_k] = to_data_uri(base_im)
         bundle['sprites'][lip_k] = to_data_uri(lip_im)
 
-    # 6. Native side-peek carry poses (peek_carry_0/1) — 2x crisp clean no-filter
+    # 6. Native side-peek carry poses (peek_carry_0/1) — unified 1x hibit_pixelize matching base cat!
     im_pc = Image.open(SRC_DIR / 'v27_peek_carry.jpg').convert('RGB')
     pcw2, pch2 = im_pc.size
     raw_pcs = [
-        chroma_key(im_pc.crop((0, 0, pcw2 // 2, pch2))),
-        chroma_key(im_pc.crop((pcw2 // 2, 0, pcw2, pch2))),
+        keep_main_component(chroma_key_prop_flood(im_pc.crop((0, 0, pcw2 // 2, pch2)))),
+        keep_main_component(chroma_key_prop_flood(im_pc.crop((pcw2 // 2, 0, pcw2, pch2)))),
     ]
+    pal_pc = build_station_palette([core_ref] + raw_pcs, n_colors=64)
     for idx, raw in enumerate(raw_pcs):
         cut_x = find_vertical_cut_edge_x(raw)
         tr = raw.crop((0, 0, min(raw.width, cut_x + 1), raw.height))
         tw = max(16, int(round(tr.width * (50 / tr.height))))
-        px2 = crisp_2x_sprite(tr, tw, 50)
-        bundle['sprites'][f'peek_carry_{idx}'] = to_data_uri(place_on_canvas_2x(px2, CAT_W - tw, (CAT_H - 50) // 2))
+        px_1x = hibit_pixelize(tr, tw, 50, pal_pc)
+        bundle['sprites'][f'peek_carry_{idx}'] = to_data_uri(place_on_canvas(px_1x, CAT_W - tw, (CAT_H - 50) // 2))
 
     # 7. Auto-discovered native per-file-kind carry variants in assets/source_sheets/carry_variants/<kind>/{sit,walk,peek}.jpg
     variants_root = SRC_DIR / 'carry_variants'
@@ -601,24 +596,28 @@ def build_all():
                 keep_main_component(chroma_key_prop_flood(im_vpeek.crop((vpw // 2, 0, vpw, vph)))),
             ]
 
-            px_vh = crisp_2x_sprite(v_hold, max(20, int(round(v_hold.width * (59 / v_hold.height)))), 59)
+            pal_v = build_station_palette([core_ref, v_hold, v_bite] + v_walks + v_peeks, n_colors=64)
+
+            tw_vh = max(20, int(round(v_hold.width * (59 / v_hold.height))))
+            px_vh = hibit_pixelize(v_hold, tw_vh, 59, pal_v)
             bundle['sprites'][f'carry_{kind}_hold_0'] = to_data_uri(
-                place_on_canvas_2x(px_vh, 55.0 - find_head_cx(px_vh) / 2.0, LEDGE_Y - 59 + 4)
+                place_on_canvas(px_vh, 55.0 - find_head_cx(px_vh), LEDGE_Y - 59 + 4)
             )
-            px_vb = crisp_2x_sprite(v_bite, max(20, int(round(v_bite.width * (55 / v_bite.height)))), 55)
+            tw_vb = max(20, int(round(v_bite.width * (55 / v_bite.height))))
+            px_vb = hibit_pixelize(v_bite, tw_vb, 55, pal_v)
             bundle['sprites'][f'carry_{kind}_bite_0'] = to_data_uri(
-                place_on_canvas_2x(px_vb, 53.0 - find_head_cx(px_vb) / 2.0, LEDGE_Y - 55)
+                place_on_canvas(px_vb, 53.0 - find_head_cx(px_vb), LEDGE_Y - 55)
             )
             for idx, raw in enumerate(v_walks):
                 tw = max(24, int(round(raw.width * (50 / raw.height))))
-                px_vw = crisp_2x_sprite(raw, tw, 50)
-                bundle['sprites'][f'carry_{kind}_walk_{idx}'] = to_data_uri(place_on_canvas_2x(px_vw, 27, LEDGE_Y - 50))
+                px_vw = hibit_pixelize(raw, tw, 50, pal_v)
+                bundle['sprites'][f'carry_{kind}_walk_{idx}'] = to_data_uri(place_on_canvas(px_vw, 27, LEDGE_Y - 50))
             for idx, raw in enumerate(v_peeks):
                 cut_x = find_vertical_cut_edge_x(raw)
                 tr = raw.crop((0, 0, min(raw.width, cut_x + 1), raw.height))
                 tw = max(16, int(round(tr.width * (50 / tr.height))))
-                px_vp = crisp_2x_sprite(tr, tw, 50)
-                bundle['sprites'][f'peek_carry_{kind}_{idx}'] = to_data_uri(place_on_canvas_2x(px_vp, CAT_W - tw, (CAT_H - 50) // 2))
+                px_vp = hibit_pixelize(tr, tw, 50, pal_v)
+                bundle['sprites'][f'peek_carry_{kind}_{idx}'] = to_data_uri(place_on_canvas(px_vp, CAT_W - tw, (CAT_H - 50) // 2))
             native_carry_kinds.append(kind)
 
     # 8. Finalize metadata & write bundle
