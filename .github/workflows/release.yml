@@ -1,0 +1,70 @@
+name: Build & Publish Portable Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v3.3.8; defaults to desktop/package.json version)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build StationCafeCat Portable (win64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run plugin regression suite
+        shell: powershell
+        run: node plugins/station-cafe-cat/scripts/test_all.cjs
+
+      - name: Compile native Win32 bridge & run desktop test suite
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/build_bridge.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node desktop/test/run_all.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Electron & rcedit for desktop packaging
+        shell: powershell
+        working-directory: desktop
+        run: npm ci
+
+      - name: Package portable StationCafeCat win64 ZIP & SHA256SUMS
+        id: pack
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/pack_portable.ps1 -KeepVersions 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = Get-Content 'desktop/package.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $ver = $pkg.version
+          $zipPath = "desktop/release/StationCafeCat-Portable-v$ver-win64.zip"
+          $shaFile = "$zipPath.sha256"
+          if (-not (Test-Path $zipPath)) { throw "Expected portable ZIP not found: $zipPath" }
+          Copy-Item -Force $shaFile 'desktop/release/SHA256SUMS.txt'
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } elseif ('${{ inputs.tag }}') { '${{ inputs.tag }}' } else { "v$ver" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pack.outputs.tag }}
+          name: Station Cafe Suite ${{ steps.pack.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.pack.outputs.zip }}
+            desktop/release/SHA256SUMS.txt

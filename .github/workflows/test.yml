@@ -5,20 +5,25 @@ on:
   pull_request:
 
 jobs:
-  test:
+  plugin-linux:
+    name: Plugin & Presets (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Syntax check widget, daemon & desktop modules
+      - name: Syntax check widget, daemon, shared parser & desktop modules
         run: |
           node --check plugins/station-cafe-cat/scripts/cat_widget.src.js
           node --check plugins/station-cafe-cat/sidecars/cat_daemon/cat_widget.js
           node --check plugins/station-cafe-cat/sidecars/cat_daemon/daemon.mjs
           node --check plugins/station-cafe-cat/sidecars/cat_daemon/native_telemetry.mjs
+          node --check plugins/station-cafe-cat/sidecars/cat_daemon/antigravity_step_parser.cjs
+          node --check desktop/src/providers/antigravity_step_parser.cjs
           for f in desktop/src/*/*.js; do node --check "$f"; done
+      - name: Verify shared antigravity_step_parser.cjs byte parity
+        run: cmp -s plugins/station-cafe-cat/sidecars/cat_daemon/antigravity_step_parser.cjs desktop/src/providers/antigravity_step_parser.cjs
       - name: Run cat widget regression suite
         run: node plugins/station-cafe-cat/scripts/test_all.cjs
       - name: Validate sanitized Obsidian Prism presets
@@ -37,7 +42,7 @@ jobs:
             assert.strictEqual(ov.mascot, "off");
             console.log("Preset validation passed!");
           '
-      - name: Smoke test install.sh wallpaper path safety
+      - name: Smoke test install.sh wallpaper path safety & runtime files
         run: |
           chmod +x ./install.sh
           TARGET_CONFIG_DIR="/tmp/scc-ci/cfg" WALLPAPER_DIR="/tmp/scc-ci/Pictures/StationCafe" ./install.sh
@@ -47,5 +52,34 @@ jobs:
             const wp = JSON.parse(fs.readFileSync("/tmp/scc-ci/cfg/obsidian-prism-wallpaper.json", "utf8"));
             assert.ok(fs.existsSync(wp.mediaPath), "Installed wallpaper exists");
             assert.ok(!wp.mediaPath.toLowerCase().includes(".gemini"), "Wallpaper path must NOT contain .gemini");
+            assert.ok(fs.existsSync("/tmp/scc-ci/cfg/plugins/station-cafe-cat/sidecars/cat_daemon/antigravity_step_parser.cjs"), "Shared step parser installed");
             console.log("install.sh smoke test passed:", wp.mediaPath);
           '
+
+  desktop-windows:
+    name: Desktop Companion & Installer (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compile native Win32 JSON-RPC bridge
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/build_bridge.ps1
+      - name: Run full desktop platform & renderer regression suite
+        shell: powershell
+        run: node desktop/test/run_all.mjs
+      - name: Smoke test install.ps1 in sandbox directory
+        shell: powershell
+        run: |
+          $sandboxCfg = Join-Path $env:RUNNER_TEMP 'scc-win-ci\cfg'
+          $sandboxWp = Join-Path $env:RUNNER_TEMP 'scc-win-ci\Pictures\StationCafe'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -TargetConfigDir $sandboxCfg -WallpaperDir $sandboxWp
+          if (-not (Test-Path (Join-Path $sandboxCfg 'plugins\station-cafe-cat\sidecars\cat_daemon\antigravity_step_parser.cjs'))) {
+            throw 'Missing antigravity_step_parser.cjs in installed cat plugin'
+          }
+          if (-not (Test-Path (Join-Path $sandboxWp 'station-cafe.jpg'))) {
+            throw 'Missing installed wallpaper in safe directory'
+          }
+          Write-Host 'install.ps1 sandbox smoke test passed!'
