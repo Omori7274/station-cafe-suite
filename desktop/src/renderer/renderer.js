@@ -413,18 +413,29 @@
         return;
       }
 
-      ctx.fillStyle = state.alert.kind === 'approval' ? '#fff0dd' : '#fff8e8';
-      ctx.strokeStyle = state.alert.kind === 'approval' ? '#d9534f' : '#c9934c';
+      const isChoiceAlert = state.alert.badge === 'choice';
+      const isApproval = state.alert.kind === 'approval';
+      const bubbleBorder = isChoiceAlert ? '#e58b4c' : (isApproval ? '#d9534f' : '#c9934c');
+      ctx.fillStyle = isChoiceAlert ? '#fff4e2' : (isApproval ? '#fff0dd' : '#fff8e8');
+      ctx.strokeStyle = bubbleBorder;
       ctx.lineWidth = 2;
       ctx.fillRect(x, y, w, h);
       ctx.strokeRect(x, y, w, h);
-      ctx.fillStyle = state.alert.kind === 'approval' ? '#d9534f' : '#c9934c';
+      ctx.fillStyle = bubbleBorder;
       ctx.fillRect(Math.round(x + w / 2 - 3), y + h, 6, 4);
 
       const cx = Math.round(x + w / 2);
       const cy = Math.round(y + h / 2);
 
-      if (state.alert.badge === 'alert') {
+      if (state.alert.badge === 'choice') {
+        // Warm amber-coral pixel `?` icon for multiple-choice / ask_question prompts!
+        ctx.fillStyle = '#cf5a26';
+        ctx.fillRect(cx - 5, cy - 8, 10, 3);
+        ctx.fillRect(cx + 2, cy - 5, 3, 4);
+        ctx.fillRect(cx - 2, cy - 2, 7, 3);
+        ctx.fillRect(cx - 2, cy + 1, 3, 3);
+        ctx.fillRect(cx - 2, cy + 6, 3, 3);
+      } else if (state.alert.badge === 'alert') {
         ctx.fillStyle = '#cf3c3a';
         ctx.fillRect(cx - 2, cy - 8, 4, 10);
         ctx.fillRect(cx - 2, cy + 5, 4, 4);
@@ -465,17 +476,17 @@
         ctx.fillRect(cx - 2, cy - 1, 4, 4);
       }
 
-      // Context-aware reply summary capsule revealed on hover (or always shown for stationmaster timer alerts!)
-      if (state.alert.preview && (state.hovered || state.alertHovered || state.alert.badge === 'timer')) {
+      // Context-aware summary capsule: always visible for waiting-user/timer alerts, or on hover for task completion!
+      if (state.alert.preview && (state.hovered || state.alertHovered || state.alert.badge === 'timer' || state.alert.kind === 'approval')) {
         const display = getDisplay();
         const text = String(state.alert.preview);
         ctx.font = '600 11.5px "Microsoft YaHei UI", sans-serif';
-        const tw = Math.min(220, Math.max(76, Math.ceil(ctx.measureText(text).width) + 20));
+        const tw = Math.min(236, Math.max(76, Math.ceil(ctx.measureText(text).width) + 20));
         const th = 24;
         const px = Math.max(display.workLeft + 8, Math.min(display.workRight - tw - 8, Math.round(cx - tw / 2)));
         const py = Math.max(display.workTop + 6, y - th - 7);
         ctx.fillStyle = 'rgba(22, 19, 28, 0.94)';
-        ctx.strokeStyle = state.alert.kind === 'approval' ? '#e36b67' : '#e6b86a';
+        ctx.strokeStyle = state.alert.badge === 'choice' ? '#e58b4c' : (state.alert.kind === 'approval' ? '#e36b67' : '#e6b86a');
         ctx.lineWidth = 1.5;
         ctx.fillRect(px, py, tw, th);
         ctx.strokeRect(px, py, tw, th);

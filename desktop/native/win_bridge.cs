@@ -84,6 +84,9 @@ namespace StationCafeWinBridge
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
         public static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
@@ -1068,6 +1071,7 @@ namespace StationCafeWinBridge
                 { "ts", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
                 { "idleMs", GetIdleMs() },
                 { "audioPeak", _audioEnabled ? AudioMeterHelper.ReadPeak() : 0.0 },
+                { "altDown", (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0 },
                 { "fullscreenActive", anyFullscreen },
                 { "foreground", fgInfo },
                 { "antigravity", agSummary },
@@ -1314,6 +1318,25 @@ namespace StationCafeWinBridge
                     0, 0, 0, 0,
                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
                 );
+            }
+
+            // Electron's showInactive() on a focusable:false window re-shows the top-level Chrome_WidgetWin_1
+            // and Intermediate D3D Window (so pixels draw), but can leave Chrome_RenderWidgetHostHWND without
+            // WS_VISIBLE after an earlier hide() — causing all left/right clicks to miss Blink until restart!
+            if (NativeMethods.IsWindowVisible(hWnd))
+            {
+                NativeMethods.EnumChildWindows(hWnd, (child, lParam) =>
+                {
+                    if (string.Equals(GetClassNameSafe(child), "Chrome_RenderWidgetHostHWND", StringComparison.Ordinal))
+                    {
+                        long cst = NativeMethods.GetWindowLongVal(child, NativeMethods.GWL_STYLE);
+                        if ((cst & NativeMethods.WS_VISIBLE) == 0)
+                        {
+                            NativeMethods.ShowWindow(child, NativeMethods.SW_SHOWNOACTIVATE);
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
             }
             return true;
         }

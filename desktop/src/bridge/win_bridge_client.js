@@ -47,7 +47,11 @@ class WinBridgeClient extends EventEmitter {
       this.buf = lines.pop() || '';
       for (const line of lines) {
         if (!line.trim()) continue;
-        this._handleLine(line);
+        try {
+          this._handleLine(line);
+        } catch (err) {
+          this.emit('error_log', `handleLine error: ${err?.message || err}`);
+        }
       }
     });
 

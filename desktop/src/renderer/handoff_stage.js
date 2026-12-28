@@ -93,6 +93,7 @@
         state.act = hooks.isRingingAlert(state.alert) ? 'ring' : 'sit';
         hooks.spawnShelfPlank?.(savedX, savedY, 62 * hooks.getScale(), now, false);
       }
+      hooks.syncHitRegions?.();
       return;
     }
 
@@ -131,6 +132,7 @@
         }
       }
     }
+    hooks.syncHitRegions?.();
   }
 
   function stepTransition(state, now, hooks) {

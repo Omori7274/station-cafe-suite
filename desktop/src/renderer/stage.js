@@ -709,14 +709,18 @@
     const now = performance.now();
     wakeUpFromNap(false);
     stopFireflyHunt(false);
+    const kind = data.kind || 'done';
+    const badge = data.badge || (kind === 'approval' ? 'alert' : 'envelope');
+    const title = data.title || (kind === 'approval' ? (badge === 'choice' ? '等待选择' : '等待确认') : '');
+    const preview = data.preview || (kind === 'approval' ? title : '');
     state.alert = {
-      kind: data.kind || 'done',
-      badge: data.badge || (data.kind === 'approval' ? 'alert' : 'envelope'),
-      title: data.title || '',
-      preview: data.preview || '',
+      kind,
+      badge,
+      title,
+      preview,
       focusAction: data.focusAction || 'antigravity',
       bornAt: now,
-      until: now + (data.kind === 'approval' ? 22000 : 14000),
+      until: now + (kind === 'approval' ? 28000 : 14000),
     };
     state.bellPhase = 0;
     state.actUntil = state.alert.until;
@@ -839,6 +843,7 @@
     setHoldingFish,
     pauseLoop,
     resumeLoop,
+    syncHitRegions,
     impulseSquash,
     spawnLandingDust,
     spawnShelfPlank,
@@ -928,6 +933,12 @@
     } else if (cmd === 'remote_activity') {
       state.remoteRunning = Boolean(packet.running);
       state.remoteApproval = Boolean(packet.waitingApproval);
+      // Auto-relax approval bell as soon as user confirms/answers in Antigravity!
+      if (!state.remoteApproval && state.alert?.kind === 'approval' && (performance.now() - state.alert.bornAt) >= 1200) {
+        state.alert = null;
+        if (state.act === 'ring') state.act = 'sit';
+        else if (state.act === 'peek_ring') state.act = 'peek';
+      }
     } else if (cmd === 'user_idle') {
       if (Matrix.canAutoIdleSleep(state)) {
         state.idleSleeping = true;
@@ -1711,7 +1722,9 @@
   function resumeLoop() {
     if (!paused && rafId) return;
     paused = false;
+    hitPushCounter = 2; // Force fresh hitRegions push on the very first resumed frame
     state.lastTime = performance.now();
+    syncHitRegions();
     rafId = window.requestAnimationFrame(tick);
   }
 

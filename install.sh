@@ -57,6 +57,7 @@ else
     "sidecars/cat_daemon/sidecar.json"
     "sidecars/cat_daemon/daemon.mjs"
     "sidecars/cat_daemon/native_telemetry.mjs"
+    "sidecars/cat_daemon/antigravity_step_parser.cjs"
     "sidecars/cat_daemon/cat_widget.js"
   )
   for rel in "${RUNTIME_FILES[@]}"; do

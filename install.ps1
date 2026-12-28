@@ -6,6 +6,15 @@
   默认仅安装精简运行版（约 850 KB）。
 .PARAMETER SkipPrism
   携带 -SkipPrism 时，跳过写入 Obsidian Prism 壁纸与视觉预设。
+.PARAMETER WithDesktop
+  携带 -WithDesktop 时，同时安装并登记独立 Windows 桌面黑猫伴侣（StationCafeCat.exe），写入 launcher.json 使其随 Antigravity 自动启动。
+  可配合 -DesktopZipPath 指定本地已下载的便携版 .zip，或配合 -Repo "owner/repo" 自动从 GitHub Releases 拉取最新版。
+.PARAMETER DesktopZipPath
+  可选，指定本地已下载的 StationCafeCat-Portable-v*-win64.zip 路径（启用 -WithDesktop 时优先使用）。
+.PARAMETER Repo
+  可选，GitHub 仓库名（如 "yourname/station-cafe-suite"），配合 -WithDesktop 从 Releases 自动下载最新便携包。
+.PARAMETER DesktopInstallDir
+  可选，桌面伴侣解压目录（默认 %LOCALAPPDATA%\StationCafeCat）。
 .PARAMETER TargetConfigDir
   可选，指定目标 .gemini\config 目录（默认 %USERPROFILE%\.gemini\config，主要用于本地沙盒验证）。
 .PARAMETER WallpaperDir
@@ -14,6 +23,10 @@
 param(
   [switch]$Full,
   [switch]$SkipPrism,
+  [switch]$WithDesktop,
+  [string]$DesktopZipPath = '',
+  [string]$Repo = '',
+  [string]$DesktopInstallDir = '',
   [string]$TargetConfigDir = '',
   [string]$WallpaperDir = ''
 )
@@ -62,6 +75,7 @@ if ($Full) {
     'sidecars\cat_daemon\sidecar.json',
     'sidecars\cat_daemon\daemon.mjs',
     'sidecars\cat_daemon\native_telemetry.mjs',
+    'sidecars\cat_daemon\antigravity_step_parser.cjs',
     'sidecars\cat_daemon\cat_widget.js'
   )
   foreach ($rel in $runtimeFiles) {
@@ -164,6 +178,83 @@ fs.writeFileSync(outPath, JSON.stringify(base, null, 2) + '\n', 'utf8');
   }
 } else {
   Write-Host "[3/3] 已跳过 Obsidian Prism 预设（-SkipPrism）"
+}
+
+# 4. 可选：一键安装独立 Windows 桌面黑猫伴侣（-WithDesktop）
+$DesktopInstalledExe = ''
+if ($WithDesktop) {
+  $resolvedZip = $DesktopZipPath
+  $tmpDownloadedZip = ''
+  if ([string]::IsNullOrWhiteSpace($resolvedZip)) {
+    # 优先检查仓库同级或 desktop\release 下是否已有现成便携包
+    $localCandidates = @(
+      (Join-Path $RepoRoot 'desktop\release'),
+      $RepoRoot
+    ) | Where-Object { Test-Path $_ } | ForEach-Object {
+      Get-ChildItem -LiteralPath $_ -File -Filter 'StationCafeCat-Portable-v*-win64.zip' -ErrorAction SilentlyContinue
+    } | Sort-Object LastWriteTime -Descending
+    if ($localCandidates -and $localCandidates.Count -gt 0) {
+      $resolvedZip = $localCandidates[0].FullName
+    }
+  }
+
+  if ([string]::IsNullOrWhiteSpace($resolvedZip) -and (-not [string]::IsNullOrWhiteSpace($Repo))) {
+    Write-Host "[4/4] 正在从 GitHub Releases ($Repo) 查询最新桌面伴侣便携包..."
+    $relInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'StationCafeSuiteInstaller/1.0' }
+    $asset = $relInfo.assets | Where-Object { $_.name -like 'StationCafeCat-Portable-*-win64.zip' } | Select-Object -First 1
+    if (-not $asset) { throw "未在 $Repo 的最新 Release 中找到 StationCafeCat-Portable-*-win64.zip" }
+    $tmpDownloadedZip = Join-Path $env:TEMP $asset.name
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmpDownloadedZip
+    $resolvedZip = $tmpDownloadedZip
+  }
+
+  if ([string]::IsNullOrWhiteSpace($resolvedZip) -or (-not (Test-Path $resolvedZip))) {
+    Write-Warning '启用了 -WithDesktop，但未找到本地便携包且未指定 -Repo "owner/repo"。请传入 -DesktopZipPath "路径\StationCafeCat-Portable-vX.Y.Z-win64.zip" 或 -Repo "owner/repo"。'
+  } else {
+    if ([string]::IsNullOrWhiteSpace($DesktopInstallDir)) {
+      $DesktopInstallDir = if ($IsSandbox) {
+        Join-Path (Split-Path -Parent $TargetConfigDir) 'StationCafeCat'
+      } else {
+        Join-Path $env:LOCALAPPDATA 'StationCafeCat'
+      }
+    }
+    if (-not $IsSandbox) {
+      Get-Process -Name 'StationCafeCat','win_bridge' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 300
+    }
+    $extractTmp = Join-Path $env:TEMP ("scc-desktop-extract-" + [Guid]::NewGuid().ToString('N'))
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $extractTmp)
+    $exeFound = Get-ChildItem -LiteralPath $extractTmp -Recurse -File -Filter 'StationCafeCat.exe' | Select-Object -First 1
+    if (-not $exeFound) {
+      Remove-Item -Recurse -Force $extractTmp -ErrorAction SilentlyContinue
+      throw "便携包中未找到 StationCafeCat.exe: $resolvedZip"
+    }
+    $appSrcDir = $exeFound.Directory.FullName
+    if (Test-Path $DesktopInstallDir) { Remove-Item -Recurse -Force $DesktopInstallDir }
+    New-Item -ItemType Directory -Force -Path $DesktopInstallDir | Out-Null
+    Copy-Item -Path (Join-Path $appSrcDir '*') -Destination $DesktopInstallDir -Recurse -Force
+    Remove-Item -Recurse -Force $extractTmp -ErrorAction SilentlyContinue
+    if ($tmpDownloadedZip -and (Test-Path $tmpDownloadedZip)) { Remove-Item -Force $tmpDownloadedZip -ErrorAction SilentlyContinue }
+
+    $DesktopInstalledExe = Join-Path $DesktopInstallDir 'StationCafeCat.exe'
+    $desktopMetaDir = if ($IsSandbox) {
+      Join-Path (Split-Path -Parent $TargetConfigDir) 'station-cafe-desktop'
+    } else {
+      Join-Path $env:USERPROFILE '.gemini\station-cafe-desktop'
+    }
+    New-Item -ItemType Directory -Force -Path $desktopMetaDir | Out-Null
+    $launcherJson = (@{
+      exePath = $DesktopInstalledExe
+      launchWithAntigravity = $true
+      updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    } | ConvertTo-Json) + "`n"
+    [System.IO.File]::WriteAllText((Join-Path $desktopMetaDir 'launcher.json'), $launcherJson, $Utf8NoBom)
+    Write-Host "[4/4] 已安装桌面黑猫伴侣并开启随 Antigravity 自动启动 -> $DesktopInstalledExe"
+    if (-not $IsSandbox) {
+      Start-Process explorer.exe -ArgumentList $DesktopInstalledExe
+    }
+  }
 }
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue

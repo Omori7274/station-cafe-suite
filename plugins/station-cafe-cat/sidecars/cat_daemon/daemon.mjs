@@ -19,6 +19,7 @@ delete process.env.all_proxy;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DAEMON_PATH = fileURLToPath(import.meta.url);
 const TELEMETRY_PATH = join(__dirname, 'native_telemetry.mjs');
+const STEP_PARSER_PATH = join(__dirname, 'antigravity_step_parser.cjs');
 const WIDGET_PATH = join(__dirname, 'cat_widget.js');
 const LOG_PATH = join(__dirname, 'daemon.log');
 const DESKTOP_DIR = join(homedir(), '.gemini', 'station-cafe-desktop');
@@ -34,6 +35,7 @@ const TEARDOWN_EXPR = '(() => { try { window.__stationCafeCat?.destroy?.(); } ca
 let nativeTelemetry = createNativeTelemetryReader();
 let daemonBootHash = '';
 let telemetryBootHash = '';
+let stepParserBootHash = '';
 let telemetryReloadInFlight = false;
 
 function fileSha256(filePath) {
@@ -46,6 +48,7 @@ function fileSha256(filePath) {
 
 daemonBootHash = fileSha256(DAEMON_PATH);
 telemetryBootHash = fileSha256(TELEMETRY_PATH);
+stepParserBootHash = fileSha256(STEP_PARSER_PATH);
 
 async function hotReloadTelemetryModule(reason = 'fs-watch') {
   if (stopping || telemetryReloadInFlight) return false;
@@ -75,6 +78,12 @@ function checkBackendCodeUpdates(reason = 'heartbeat') {
   const curDaemonHash = fileSha256(DAEMON_PATH);
   if (daemonBootHash && curDaemonHash && curDaemonHash !== daemonBootHash) {
     log(`Detected real daemon.mjs content change (${reason}: ${daemonBootHash} -> ${curDaemonHash}); exiting cleanly for seamless host auto-restart`);
+    void shutdown('code-updated');
+    return;
+  }
+  const curParserHash = fileSha256(STEP_PARSER_PATH);
+  if (stepParserBootHash && curParserHash && curParserHash !== stepParserBootHash) {
+    log(`Detected real antigravity_step_parser.cjs content change (${reason}: ${stepParserBootHash} -> ${curParserHash}); exiting cleanly for seamless host auto-restart`);
     void shutdown('code-updated');
     return;
   }
@@ -325,6 +334,9 @@ function buildTelemetryDedupSig(snap) {
     mn: snap.modelName,
     cmp: snap.compacted,
     pw: Boolean(snap.hasPendingWork),
+    wf: Boolean(snap.waitingForUser),
+    wr: snap.waitingReason || '',
+    ws: Number(snap.waitingStepIdx) || 0,
     qok: snap.quotaOk,
     g: (snap.groups || []).map((g) => [
       g.id,
@@ -361,6 +373,9 @@ async function reportToDesktopBridge(probe, entry) {
         focusTimer: probe.focusTimer || null,
         streaming: Boolean(probe.streaming),
         waitingReview: Boolean(probe.waitingReview),
+        waitingReason: String(probe.waitingReason || ''),
+        waitingLabel: String(probe.waitingLabel || ''),
+        waitingPreview: String(probe.waitingPreview || ''),
         convId: String(probe.convId || ''),
         runStates,
         quota: probe.quota || null,
@@ -528,7 +543,7 @@ function startWidgetWatcher() {
   try {
     fsWatcher = watch(__dirname, (_eventType, filename) => {
       if (stopping) return;
-      if (filename === 'daemon.mjs') {
+      if (filename === 'daemon.mjs' || filename === 'antigravity_step_parser.cjs') {
         if (daemonDebounce) clearTimeout(daemonDebounce);
         daemonDebounce = setTimeout(() => {
           daemonDebounce = null;

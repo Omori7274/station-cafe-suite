@@ -1,6 +1,17 @@
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import stepParser from './antigravity_step_parser.cjs';
+
+const {
+  WAITING_RUN_STATE_RE,
+  readVarint,
+  parsePbMap,
+  extractPendingWorkFromSteps,
+  detectWaitingUserFromSteps,
+} = stepParser;
+
+export { parsePbMap, detectWaitingUserFromSteps };
 
 let DatabaseSync = null;
 try {
@@ -17,59 +28,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MIN_DECODE_TOKENS = 50;
 const MIN_DECODE_STREAM_SEC = 0.35;
 const MAX_SANE_TOK_PER_SEC = 800;
-
-function readVarint(buf, offset) {
-  let val = 0n;
-  let shift = 0n;
-  let i = offset;
-  while (i < buf.length && i - offset < 10) {
-    const b = buf[i++];
-    if (i - offset === 10 && b > 1) throw new RangeError('Invalid varint');
-    val |= BigInt(b & 0x7f) << shift;
-    if ((b & 0x80) === 0) return [Number(val), i];
-    shift += 7n;
-  }
-  throw new RangeError('Truncated varint');
-}
-
-export function parsePbMap(buf) {
-  const fields = new Map();
-  let i = 0;
-  while (i < buf.length) {
-    try {
-      const [tag, ni] = readVarint(buf, i);
-      i = ni;
-      const fn = tag >>> 3;
-      const wt = tag & 7;
-      if (fn === 0) break;
-      if (!fields.has(fn)) fields.set(fn, []);
-      if (wt === 0) {
-        const [val, ni2] = readVarint(buf, i);
-        i = ni2;
-        fields.get(fn).push(val);
-      } else if (wt === 2) {
-        const [len, ni2] = readVarint(buf, i);
-        i = ni2;
-        if (len < 0 || i + len > buf.length) break;
-        fields.get(fn).push(buf.subarray(i, i + len));
-        i += len;
-      } else if (wt === 5) {
-        if (i + 4 > buf.length) break;
-        fields.get(fn).push(buf.subarray(i, i + 4));
-        i += 4;
-      } else if (wt === 1) {
-        if (i + 8 > buf.length) break;
-        fields.get(fn).push(buf.subarray(i, i + 8));
-        i += 8;
-      } else {
-        break;
-      }
-    } catch {
-      break;
-    }
-  }
-  return fields;
-}
 
 function formatFallbackModelId(rawId) {
   const s = String(rawId || '').trim();
@@ -219,29 +177,14 @@ function estimatePostCompactContext({
   return prevUsedContext > 0 ? Math.min(prevUsedContext, est) : est;
 }
 
-const PENDING_WORK_TTL_MS = 25 * 60 * 1000;
-const UUID_GLOBAL_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const SUBAGENT_TRANSCRIPT_RE = /brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/\.system_generated\/logs\/transcript\.jsonl/gi;
-const SUBAGENT_CID_JSON_RE = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
-
-function readStepTimestamps(metadataBuf) {
-  if (!metadataBuf) return { startMs: 0, endMs: 0 };
+function detectWaitingUserInDb(db) {
   try {
-    const sm = parsePbMap(Buffer.isBuffer(metadataBuf) ? metadataBuf : Buffer.from(metadataBuf));
-    const readTs = (fn) => {
-      const raw = sm.get(fn)?.[0];
-      if (!raw || !Buffer.isBuffer(raw)) return 0;
-      const p = parsePbMap(raw);
-      const sec = p.has(1) ? Number(p.get(1)[0]) : 0;
-      const nano = p.has(2) ? Number(p.get(2)[0]) : 0;
-      return sec > 0 ? sec * 1000 + Math.floor(nano / 1e6) : 0;
-    };
-    const ts1 = readTs(1);
-    const ts7 = readTs(7);
-    const ts8 = readTs(8);
-    return { startMs: ts1 || ts7 || ts8 || 0, endMs: Math.max(ts8, ts7, ts1) };
+    const activeRows = db.prepare(
+      'SELECT idx, step_type, status, step_payload FROM steps WHERE status IN (1, 2, 4) ORDER BY idx DESC LIMIT 10'
+    ).all();
+    return detectWaitingUserFromSteps(activeRows);
   } catch {
-    return { startMs: 0, endMs: 0 };
+    return { waiting: false, reason: '', label: '', preview: '', stepIdx: 0 };
   }
 }
 
@@ -255,81 +198,7 @@ function detectPendingBackgroundWork(db, cid, nowMs = Date.now()) {
     } catch {
       recentDesc = db.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx DESC LIMIT 120').all();
     }
-    const normCid = String(cid || '').trim();
-    const normCidLower = normCid.toLowerCase();
-    const escapedCid = normCid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const taskIdRe = normCid ? new RegExp(`${escapedCid}/task-\\d+`, 'g') : null;
-    const activeBgTasks = new Map();
-    const activeSubagents = new Map();
-
-    for (const row of [...recentDesc].reverse()) {
-      const s = row?.step_payload ? Buffer.from(row.step_payload).toString('utf8') : '';
-      const stepType = Number(row?.step_type) || 0;
-      const status = Number(row?.status) || 0;
-      if (stepType === 132) {
-        const ts = readStepTimestamps(row.metadata);
-        const atMs = ts.endMs || ts.startMs || 0;
-        if (normCid) {
-          const selfTaskId = `${normCid}/task-${row.idx}`;
-          const selfTaskRe = new RegExp(`${escapedCid}/task-${row.idx}(?!\\d)`);
-          const isDaemonOrTimer = /"IsDaemon"\s*:\s*true/i.test(s)
-            || /"CronExpression"\s*:/i.test(s)
-            || /"DurationSeconds"\s*:/i.test(s);
-          if (status !== 6 && status !== 7 && !isDaemonOrTimer && selfTaskRe.test(s)) {
-            activeBgTasks.set(selfTaskId, atMs);
-          }
-          if (/manage_task/i.test(s) && /"Action"\s*:\s*"kill"/i.test(s)) {
-            const killed = (taskIdRe && s.match(taskIdRe)) || [];
-            for (const tid of killed) activeBgTasks.delete(tid);
-          }
-        }
-        if (status !== 6 && status !== 7 && /invoke_subagent/i.test(s)) {
-          for (const re of [SUBAGENT_TRANSCRIPT_RE, SUBAGENT_CID_JSON_RE]) {
-            re.lastIndex = 0;
-            let m;
-            while ((m = re.exec(s)) !== null) {
-              const subId = String(m[1] || '').toLowerCase();
-              if (subId && subId !== normCidLower) activeSubagents.set(subId, atMs);
-            }
-          }
-        }
-        if (/manage_subagents/i.test(s)) {
-          if (/"Action"\s*:\s*"kill_all"/i.test(s)) activeSubagents.clear();
-          else if (/"Action"\s*:\s*"kill"/i.test(s)) {
-            for (const u of s.match(UUID_GLOBAL_RE) || []) activeSubagents.delete(u.toLowerCase());
-          }
-        }
-      } else if (stepType === 101) {
-        if (/background tasks have been stopped due to server restart/i.test(s)) {
-          activeBgTasks.clear();
-          activeSubagents.clear();
-        }
-        if (taskIdRe) {
-          const matched = s.match(taskIdRe) || [];
-          if (matched.length) {
-            const isProgressOnlyPing = /still running/i.test(s)
-              && !/finished|exited|stopped|failed|cancelled|canceled|terminated/i.test(s);
-            if (!isProgressOnlyPing) {
-              for (const tid of matched) activeBgTasks.delete(tid);
-            }
-          }
-        }
-        if (activeSubagents.size > 0) {
-          const low = s.toLowerCase();
-          for (const subId of [...activeSubagents.keys()]) {
-            if (low.includes(subId)) activeSubagents.delete(subId);
-          }
-        }
-      }
-    }
-
-    for (const atMs of activeBgTasks.values()) {
-      if (!atMs || (nowMs - atMs) <= PENDING_WORK_TTL_MS) return true;
-    }
-    for (const atMs of activeSubagents.values()) {
-      if (!atMs || (nowMs - atMs) <= PENDING_WORK_TTL_MS) return true;
-    }
-    return false;
+    return extractPendingWorkFromSteps([...recentDesc].reverse(), cid, nowMs).hasPendingWork;
   } catch {
     return false;
   }
@@ -572,6 +441,7 @@ export function createNativeTelemetryReader(opts = {}) {
         ? Math.min(100, Math.max(0, Math.round((usedContext / maxContext) * 100)))
         : 0;
       const hasPendingWork = detectPendingBackgroundWork(db, cid);
+      const waitInfo = detectWaitingUserInDb(db);
 
       const data = {
         detected: true,
@@ -584,6 +454,11 @@ export function createNativeTelemetryReader(opts = {}) {
         modelName: lastWithContext?.modelDisplayName || '',
         compacted,
         hasPendingWork,
+        waitingForUser: Boolean(waitInfo.waiting),
+        waitingReason: waitInfo.reason || '',
+        waitingLabel: waitInfo.label || '',
+        waitingPreview: waitInfo.preview || '',
+        waitingStepIdx: Number(waitInfo.stepIdx) || 0,
       };
       if (fileCache.size > 32) {
         const firstKey = fileCache.keys().next().value;
@@ -689,10 +564,21 @@ export function createNativeTelemetryReader(opts = {}) {
       if (!res.ok) return runStatesCache.list;
       const raw = await res.json();
       const list = (Array.isArray(raw?.conversations) ? raw.conversations : [])
-        .map((c) => ({
-          id: String(c?.id || ''),
-          runState: String(c?.state?.runState || ''),
-        }))
+        .map((c) => {
+          const rs = String(c?.state?.runState || '');
+          const waitingForUser = Boolean(
+            WAITING_RUN_STATE_RE.test(rs)
+            || c?.state?.waitingForUser
+            || c?.state?.hasPendingApproval
+            || c?.state?.needsInput
+            || c?.state?.waitingForApproval
+          );
+          return {
+            id: String(c?.id || ''),
+            runState: rs,
+            waitingForUser,
+          };
+        })
         .filter((c) => c.id && c.runState);
       runStatesCache = { list, fetchedAt: now };
       return list;
@@ -716,6 +602,11 @@ export function createNativeTelemetryReader(opts = {}) {
       modelName: conv.modelName,
       compacted: conv.compacted,
       hasPendingWork: Boolean(conv.hasPendingWork),
+      waitingForUser: Boolean(conv.waitingForUser),
+      waitingReason: conv.waitingReason || '',
+      waitingLabel: conv.waitingLabel || '',
+      waitingPreview: conv.waitingPreview || '',
+      waitingStepIdx: Number(conv.waitingStepIdx) || 0,
       groups: quota.groups,
       quotaOk: quota.ok,
       quotaFetchedAt: quota.fetchedAt,

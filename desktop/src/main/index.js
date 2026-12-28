@@ -138,8 +138,10 @@ let dragActive = false;
 let holdingFishActive = false;
 let altKeyDown = false;
 let altGhostActive = false;
+let lastDropZoneKey = '';
 let timerPromptWin = null;
 let hideOverlayTimer = null;
+let resyncClickTimer = null;
 let carryDragOutActive = false;
 let carryDragOutEndedAt = 0;
 let menuOpen = false;
@@ -167,9 +169,6 @@ const sharedCatState = {
   sleepRevision: 0,
   lastPluginSleep: null,
   focusResetAt: 0,
-  lastFiveHourPct: null,
-  lastWeeklyPct: null,
-  lastQuotaCelebrateAt: 0,
 };
 
 function loadSpritesBundle() {
@@ -232,7 +231,18 @@ function getOverlayHwndString() {
 
 function hardenOverlayWin() {
   const hwnd = getOverlayHwndString();
-  if (hwnd) void winBridge.hardenOverlayWindow(hwnd);
+  if (!hwnd) return Promise.resolve(false);
+  return winBridge.hardenOverlayWindow(hwnd);
+}
+
+function resyncOverlayInteraction() {
+  if (!overlayWin || overlayWin.isDestroyed() || isHiddenHandoffMode(handoff.mode)) return;
+  try {
+    // Bounce ignore-mouse state once so Electron's C++ cache always re-writes Win32 WS_EX_TRANSPARENT cleanly
+    overlayWin.setIgnoreMouseEvents(true);
+  } catch {}
+  currentlyIgnoringMouse = null;
+  updateClickThrough();
 }
 
 function syncOverlayWindowVisibility(info = null) {
@@ -241,8 +251,15 @@ function syncOverlayWindowVisibility(info = null) {
     clearTimeout(hideOverlayTimer);
     hideOverlayTimer = null;
   }
+  if (resyncClickTimer) {
+    clearTimeout(resyncClickTimer);
+    resyncClickTimer = null;
+  }
   const hidden = isHiddenHandoffMode(handoff.mode);
   if (hidden) {
+    dragActive = false;
+    menuOpen = false;
+    holdingFishActive = false;
     const delayMs = info?.returningToAg ? 460 : 0;
     if (delayMs > 0) {
       hideOverlayTimer = setTimeout(() => {
@@ -256,11 +273,29 @@ function syncOverlayWindowVisibility(info = null) {
     }
     return;
   }
+
+  dragActive = false;
+  menuOpen = false;
+  holdingFishActive = false;
+  carryDragOutActive = false;
+  lastDropZoneKey = '';
   if (!overlayWin.isVisible()) {
+    try {
+      const nm = getDisplayMetrics();
+      overlayWin.setBounds(nm.bounds, false);
+    } catch {}
     try { overlayWin.showInactive(); } catch {}
     try { overlayWin.setAlwaysOnTop(true, 'screen-saver'); } catch {}
   }
-  hardenOverlayWin();
+  void hardenOverlayWin().then(() => {
+    resyncOverlayInteraction();
+  });
+  resyncClickTimer = setTimeout(() => {
+    resyncClickTimer = null;
+    void hardenOverlayWin().then(() => {
+      resyncOverlayInteraction();
+    });
+  }, 240);
 }
 
 function switchToDisplayIfNeeded(targetDisp, force = false) {
@@ -583,7 +618,12 @@ function createOverlayWindow() {
     if (!overlayWin || overlayWin.isDestroyed()) return;
     const nm = getDisplayMetrics();
     overlayWin.setBounds(nm.bounds, false);
-    hardenOverlayWin();
+    if (overlayWin.isVisible()) {
+      try { overlayWin.setAlwaysOnTop(true, 'screen-saver'); } catch {}
+    }
+    void hardenOverlayWin().then(() => {
+      resyncOverlayInteraction();
+    });
     sendToRenderer('desktop:environment', { display: nm, perchWindows: lastDipWinRects });
   };
   screen.on('display-metrics-changed', refreshBounds);
@@ -669,6 +709,15 @@ function collectDiagnostics() {
     display: {
       workArea: disp.workArea,
       taskbarY: disp.taskbarY,
+    },
+    interaction: {
+      hitRegions: hitRegions.slice(0, 8),
+      currentlyIgnoringMouse,
+      altKeyDown,
+      dragActive,
+      menuOpen,
+      holdingFishActive,
+      overlayVisible: Boolean(overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()),
     },
   };
 }
@@ -1149,6 +1198,15 @@ function wireDomainBus() {
 
   winBridge.on('windows_state', (ws) => {
     bus.emit('win:state', ws);
+    if (typeof ws.altDown === 'boolean' && ws.altDown !== altKeyDown) {
+      altKeyDown = ws.altDown;
+      if (altKeyDown) {
+        lastDropZoneKey = 'off';
+        void winBridge.setDropZone({ active: false });
+      }
+      updateClickThrough();
+      syncAltGhostState();
+    }
     const fgNorm = normalizeProcessName(ws.foreground?.processName);
     if (
       fgNorm
@@ -1231,7 +1289,6 @@ function wireIpc() {
     void winBridge.setTrackedHwnd(hwnd || '');
   });
 
-  let lastDropZoneKey = '';
   ipcMain.on('desktop:set-drop-zone', (_ev, zone) => {
     const hidden = isHiddenHandoffMode(handoff.mode);
     const active = Boolean(zone?.active) && !hidden && !dragActive && !carryDragOutActive && !holdingFishActive && !altKeyDown;
@@ -1422,25 +1479,6 @@ app.whenReady().then(async () => {
       agProvider.onBridgePayload(body);
       if (body && body.focusTimer) {
         idleProvider.syncExternalFocusTimer(body.focusTimer);
-      }
-      if (body && body.quota && typeof body.quota === 'object') {
-        const fh = body.quota.fiveHour?.pct;
-        const wk = body.quota.weekly?.pct;
-        const nowTs = Date.now();
-        const fhRefilled = typeof fh === 'number' && typeof sharedCatState.lastFiveHourPct === 'number'
-          && sharedCatState.lastFiveHourPct < 90 && fh >= 98;
-        const wkRefilled = typeof wk === 'number' && typeof sharedCatState.lastWeeklyPct === 'number'
-          && sharedCatState.lastWeeklyPct < 90 && wk >= 98;
-        if (typeof fh === 'number') sharedCatState.lastFiveHourPct = fh;
-        if (typeof wk === 'number') sharedCatState.lastWeeklyPct = wk;
-        if ((fhRefilled || wkRefilled) && (nowTs - sharedCatState.lastQuotaCelebrateAt) > 30_000) {
-          sharedCatState.lastQuotaCelebrateAt = nowTs;
-          bus.emitSignal('antigravity', 'celebrate', {
-            kind: 'quota_refill',
-            badge: 'fish_star',
-            title: wkRefilled ? '周额度已回满！' : '5h 额度已回满！',
-          });
-        }
       }
       if (body && typeof body.pretendSleep === 'boolean') {
         if (sharedCatState.lastPluginSleep !== null && body.pretendSleep !== sharedCatState.lastPluginSleep) {

@@ -188,6 +188,10 @@
     streamingConvKey: '',
     pendingDoneAt: 0,
     waitingReview: false,
+    waitingReason: '',
+    waitingLabel: '',
+    waitingPreview: '',
+    waitingSig: '',
     doneUntil: 0,
     tokPerSec: 0,
     contextPct: 0,
@@ -469,6 +473,11 @@
     modelName: '',
     compacted: false,
     hasPendingWork: false,
+    waitingForUser: false,
+    waitingReason: '',
+    waitingLabel: '',
+    waitingPreview: '',
+    waitingStepIdx: 0,
     groups: [],
     quotaOk: false,
     quotaFetchedAt: 0,
@@ -2967,48 +2976,103 @@
 
   function detectWaitingReview(card) {
     const scope = card?.closest('[data-testid="conversation-view"]') || D.querySelector('[data-testid="conversation-view"]') || D;
-    for (const el of scope.querySelectorAll('[data-testid="interaction-takeover-card"], .agy-takeover-frame')) {
-      if (isElemVisible(el)) return true;
-    }
-    const approveRe = /^(?:allow|accept|approve|proceed|confirm|run|review|yes|允许|批准|确认|继续|接受|同意|运行|放行|执行|审查)(?:\b|\s|$)/i;
-    const rejectRe = /^(?:deny|reject|decline|cancel|dismiss|skip|no|拒绝|取消|不允许|跳过|否|中止)(?:\b|\s|$)/i;
-    const approvalBoxSel = '[role="dialog"], [role="alertdialog"], [data-testid*="approval" i], [data-testid*="permission" i], [data-testid*="confirm" i], [data-testid*="consent" i]';
+    const ignoredSel = '[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], [data-testid="planner-response-text"], pre, code, #' + STAGE_ID;
     const inputBox = card?.closest('[data-testid="agent-input-box"]') || card;
 
-    // Collect candidate buttons: all active dialog buttons + ONLY the tail 36 buttons of conversation-view
+    for (const el of scope.querySelectorAll('[data-testid="interaction-takeover-card"], .agy-takeover-frame')) {
+      if (isElemVisible(el)) return { waiting: true, reason: 'approval', label: '等待确认', preview: '等待接管确认' };
+    }
+
+    // 1. Multiple-choice / ask_question interactive cards in conversation view
+    const choiceBoxSel = '[data-testid*="ask-question" i], [data-testid*="ask_question" i], [data-testid*="question-card" i], [data-testid*="choice-card" i], [role="radiogroup"]';
+    const choiceBoxes = scope.querySelectorAll(choiceBoxSel);
+    for (let i = Math.max(0, choiceBoxes.length - 8); i < choiceBoxes.length; i++) {
+      const box = choiceBoxes[i];
+      if (!box || (inputBox && inputBox.contains(box)) || box.closest?.(ignoredSel)) continue;
+      if (box.closest?.('[role="menu"], [role="menubar"], nav, aside')) continue;
+      if (!isElemVisible(box)) continue;
+      const hasInteractiveOpts = box.querySelector('input[type="radio"]:not(:disabled), input[type="checkbox"]:not(:disabled), [role="radio"]:not([aria-disabled="true"]), button:not(:disabled)');
+      if (hasInteractiveOpts) {
+        return { waiting: true, reason: 'choice', label: '等待选择', preview: '等待选择选项' };
+      }
+    }
+
+    const approveRe = /^(?:allow(?:\s+(?:once|always|all))?|always\s+allow|accept(?:\s+all)?|approve|proceed|confirm|run(?:\s+command)?|review|yes|submit|continue|resume|permit|trust|authorize|grant|retry|允许(?:一次)?|始终允许|本次允许|全部允许|批准|确认|继续(?:执行)?|接受|同意(?:并继续)?|运行|放行|执行(?:计划)?|审查|提交|信任|授权)(?:\b|\s|$)/i;
+    const strongStandaloneRe = /^(?:proceed|allow\s+(?:once|always|all)|always\s+allow|approve|authorize|permit|执行计划|始终允许|本次允许|允许一次|全部允许|批准|同意并继续)(?:\b|\s|$)/i;
+    const choiceSubmitRe = /^(?:submit|next|done|confirm|提交|下一步|确认选择|完成选择)(?:\b|\s|$)/i;
+    const rejectRe = /^(?:deny|reject|decline|cancel|dismiss|skip|no|abort|stop|edit|modify|拒绝|取消|不允许|跳过|否|中止|修改|驳回)(?:\b|\s|$)/i;
+    const approvalBoxSel = '[role="dialog"], [role="alertdialog"], [data-testid*="approval" i], [data-testid*="permission" i], [data-testid*="confirm" i], [data-testid*="consent" i], [data-testid*="feedback" i], [data-testid*="question" i]';
+
+    // Collect candidate buttons: all active dialog buttons + ONLY the tail 40 buttons of conversation-view
     // (avoids scanning hundreds of historical code-block copy buttons in long chats!).
     const candidates = [];
     if (scope !== D) {
       for (const dlg of D.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
-        if (!dlg.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"]') && isElemVisible(dlg)) {
+        if (!dlg.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"], #' + STAGE_ID) && isElemVisible(dlg)) {
           for (const b of dlg.querySelectorAll('button')) candidates.push(b);
         }
       }
     }
     const convBtns = Array.from(scope.querySelectorAll('button'));
-    const tailStart = Math.max(0, convBtns.length - 36);
+    const tailStart = Math.max(0, convBtns.length - 40);
     for (let i = tailStart; i < convBtns.length; i++) candidates.push(convBtns[i]);
 
     for (const btn of candidates) {
-      if (btn.disabled) continue;
       // Cheap text filter FIRST before any layout-forcing getComputedStyle / getBoundingClientRect!
       const text = (btn.textContent || '').trim();
-      if (!text || text.length > 28 || !approveRe.test(text)) continue;
+      if (!text || text.length > 28) continue;
+      const isChoiceSubmit = choiceSubmitRe.test(text);
+      const isApprove = approveRe.test(text);
+      if (!isApprove && !isChoiceSubmit) continue;
+      // Note: Choice `Submit` buttons start disabled until user picks an option; allow disabled ONLY for choice-submit!
+      if (btn.disabled && !isChoiceSubmit) continue;
       if (inputBox && inputBox.contains(btn)) continue;
-      if (btn.closest?.('[id^="agy-beautify-"], [data-ag-owned="1"], [data-ag-prism-pulse-bar], [data-testid="planner-response-text"], pre, code, #' + STAGE_ID)) continue;
+      if (btn.closest?.(ignoredSel)) continue;
       if (!isElemVisible(btn)) continue;
-      if (btn.closest?.(approvalBoxSel)) return true;
+
       const bar = btn.parentElement?.parentElement || btn.parentElement;
+      if (isChoiceSubmit && bar) {
+        const cardRoot = bar.parentElement || bar;
+        const hasRadioOrChoice = Boolean(cardRoot.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="radiogroup"]'));
+        let hasSkipOrOther = false;
+        for (const other of bar.querySelectorAll('button')) {
+          if (other === btn || other.disabled) continue;
+          const ot = (other.textContent || '').trim();
+          if (ot && ot.length <= 28 && /^(?:skip|other|cancel|dismiss|跳过|其他|取消)(?:\b|\s|$)/i.test(ot) && isElemVisible(other)) {
+            hasSkipOrOther = true;
+            break;
+          }
+        }
+        if (hasRadioOrChoice || (btn.disabled && hasSkipOrOther)) {
+          return { waiting: true, reason: 'choice', label: '等待选择', preview: '等待选择选项' };
+        }
+      }
+
+      if (btn.disabled) continue;
+      if (btn.closest?.(approvalBoxSel)) {
+        const isChoiceCtx = Boolean(btn.closest?.('[data-testid*="question" i], [data-testid*="choice" i]'));
+        return {
+          waiting: true,
+          reason: isChoiceCtx ? 'choice' : 'approval',
+          label: isChoiceCtx ? '等待选择' : '等待确认',
+          preview: isChoiceCtx ? '等待选择选项' : `等待确认：${text}`,
+        };
+      }
+      if (strongStandaloneRe.test(text)) {
+        return { waiting: true, reason: 'approval', label: '等待确认', preview: `等待确认：${text}` };
+      }
       if (bar) {
         for (const other of bar.querySelectorAll('button')) {
           if (other === btn || other.disabled) continue;
           const ot = (other.textContent || '').trim();
           if (!ot || ot.length > 28 || !rejectRe.test(ot)) continue;
-          if (isElemVisible(other)) return true;
+          if (isElemVisible(other)) {
+            return { waiting: true, reason: 'approval', label: '等待确认', preview: `等待确认：${text}` };
+          }
         }
       }
     }
-    return false;
+    return { waiting: false, reason: '', label: '', preview: '' };
   }
 
   function computeHostMode(now) {
@@ -3267,14 +3331,32 @@
 
     const prevStreaming = state.streaming;
     const prevWaiting = state.waitingReview;
+    const prevWaitingSig = state.waitingSig;
     const activeCidNow = readActiveConversationId(anchorEl);
     const teleCidNow = String(nativeTelemetry.conversationId || '').toLowerCase();
-    const nativePendingWork = Boolean(
-      activeCidNow && teleCidNow && activeCidNow === teleCidNow && nativeTelemetry.hasPendingWork
-    );
+    const teleMatchesActive = Boolean(activeCidNow && teleCidNow && activeCidNow === teleCidNow);
+    const nativePendingWork = Boolean(teleMatchesActive && nativeTelemetry.hasPendingWork);
+    const nativeWaiting = Boolean(teleMatchesActive && nativeTelemetry.waitingForUser);
     const nowStreaming = detectStreaming(anchorEl) || nativePendingWork;
-    const nowWaiting = detectWaitingReview(anchorEl);
+    const domWait = detectWaitingReview(anchorEl);
+    const nowWaiting = Boolean(domWait.waiting || nativeWaiting);
+    const nextReason = nativeWaiting
+      ? (nativeTelemetry.waitingReason || domWait.reason || 'approval')
+      : (domWait.reason || '');
+    const nextLabel = nativeWaiting
+      ? (nativeTelemetry.waitingLabel || domWait.label || (nextReason === 'choice' ? '等待选择' : '等待确认'))
+      : (domWait.label || '');
+    const nextPreview = nativeWaiting
+      ? (nativeTelemetry.waitingPreview || domWait.preview || nextLabel)
+      : (domWait.preview || nextLabel);
+    const nextWaitingSig = nowWaiting
+      ? `${nextReason}:${nativeWaiting ? nativeTelemetry.waitingStepIdx : nextPreview}`
+      : '';
     state.waitingReview = nowWaiting;
+    state.waitingReason = nowWaiting ? nextReason : '';
+    state.waitingLabel = nowWaiting ? nextLabel : '';
+    state.waitingPreview = nowWaiting ? nextPreview : '';
+    state.waitingSig = nextWaitingSig;
 
     if (convChanged) {
       // Switched conversations (or composer re-mounted): align silently without false completion bell!
@@ -3284,7 +3366,7 @@
       state.pendingDoneAt = 0;
       state.doneUntil = 0;
     } else {
-      if (nowWaiting && !prevWaiting) {
+      if (nowWaiting && (!prevWaiting || (nextWaitingSig && nextWaitingSig !== prevWaitingSig))) {
         playStationBell('waiting');
       }
 
@@ -4539,21 +4621,41 @@
     const bob = Math.sin(now * 0.009) * 1.8;
     const ax = cx;
     const ay = 3 + bob;
-    px(ax - 2, ay, 5, 1, '#161116');
-    px(ax - 3, ay + 1, 7, 7, '#161116');
-    px(ax - 2, ay + 8, 5, 1, '#161116');
-    px(ax - 2, ay + 1, 5, 7, '#FFE082');
-    px(ax - 1, ay + 1, 3, 1, '#FFF7C4');
-    px(ax, ay + 2, 1, 3, '#26180E');
-    px(ax, ay + 6, 1, 1, '#26180E');
+    const isWaiting = state.hostMode === 'waiting';
+    const isChoice = isWaiting && state.waitingReason === 'choice';
+
+    if (isChoice) {
+      // Warm coral-amber `?` badge when waiting for the user to pick an option!
+      px(ax - 3, ay, 7, 1, '#161116');
+      px(ax - 4, ay + 1, 9, 8, '#161116');
+      px(ax - 3, ay + 9, 7, 1, '#161116');
+      px(ax - 3, ay + 1, 7, 8, '#FFBE78');
+      px(ax - 2, ay + 1, 5, 1, '#FFE4BE');
+      px(ax - 1, ay + 2, 3, 1, '#26140D');
+      px(ax + 1, ay + 3, 1, 2, '#26140D');
+      px(ax, ay + 4, 1, 2, '#26140D');
+      px(ax, ay + 7, 1, 1, '#26140D');
+    } else {
+      const bg = isWaiting ? '#FF8F7A' : '#FFE082';
+      const hi = isWaiting ? '#FFC8BC' : '#FFF7C4';
+      px(ax - 2, ay, 5, 1, '#161116');
+      px(ax - 3, ay + 1, 7, 7, '#161116');
+      px(ax - 2, ay + 8, 5, 1, '#161116');
+      px(ax - 2, ay + 1, 5, 7, bg);
+      px(ax - 1, ay + 1, 3, 1, hi);
+      px(ax, ay + 2, 1, 3, '#26180E');
+      px(ax, ay + 6, 1, 1, '#26180E');
+    }
 
     if (Math.abs(Math.sin(state.bellPhase)) > 0.45) {
       const bx = cx - 34;
       const by = 44;
-      px(bx, by - 2, 1, 1, '#FFE68C');
-      px(bx - 1, by - 1, 1, 3, '#FFE68C');
-      px(bx, by + 2, 1, 1, '#FFE68C');
-      px(bx - 3, by - 1, 1, 3, '#DFA654');
+      const waveA = isWaiting ? '#FFAD96' : '#FFE68C';
+      const waveB = isWaiting ? '#E0725E' : '#DFA654';
+      px(bx, by - 2, 1, 1, waveA);
+      px(bx - 1, by - 1, 1, 3, waveA);
+      px(bx, by + 2, 1, 1, waveA);
+      px(bx - 3, by - 1, 1, 3, waveB);
     }
   }
 
@@ -5408,6 +5510,11 @@
       modelName: String(payload.modelName || '').trim(),
       compacted: Boolean(payload.compacted),
       hasPendingWork: Boolean(payload.hasPendingWork),
+      waitingForUser: Boolean(payload.waitingForUser),
+      waitingReason: String(payload.waitingReason || ''),
+      waitingLabel: String(payload.waitingLabel || ''),
+      waitingPreview: String(payload.waitingPreview || ''),
+      waitingStepIdx: Number(payload.waitingStepIdx) || 0,
       groups: Array.isArray(payload.groups) ? payload.groups : [],
       quotaOk: Boolean(payload.quotaOk),
       quotaFetchedAt: Number(payload.quotaFetchedAt) || Date.now(),
@@ -5434,6 +5541,9 @@
       convId: readActiveConversationId(anchorEl),
       streaming: state.streaming,
       waitingReview: state.waitingReview,
+      waitingReason: state.waitingReason,
+      waitingLabel: state.waitingLabel,
+      waitingPreview: state.waitingPreview,
       quota: {
         group: state.quotaGroup,
         fiveHour: state.fiveHourDetected ? { pct: state.fiveHourPct, resetAtMs: state.fiveHourResetAt } : null,

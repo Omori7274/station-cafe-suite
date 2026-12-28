@@ -1,8 +1,13 @@
 {
   "palette": "host",
   "themeOverride": "dark",
+  "targetFps": "native",
   "mascot": "off",
   "customCss": "on",
+  "effortMemoryMap": {
+    "Gemini Neon": "high",
+    "orch:Gemini Neon": "high"
+  },
   "features": {
     "mascot": true,
     "wallpaper": true

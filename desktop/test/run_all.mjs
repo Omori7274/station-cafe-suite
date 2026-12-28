@@ -14,7 +14,7 @@ const { HandoffCoordinator } = require(path.join(ROOT, 'src', 'core', 'handoff_c
 const { WinBridgeClient } = require(path.join(ROOT, 'src', 'bridge', 'win_bridge_client.js'));
 const { LocalEventServer } = require(path.join(ROOT, 'src', 'api', 'event_server.js'));
 const { ProviderRegistry } = require(path.join(ROOT, 'src', 'providers', 'registry.js'));
-const { AntigravityProvider } = require(path.join(ROOT, 'src', 'providers', 'antigravity_provider.js'));
+const { AntigravityProvider, detectWaitingStepFromActiveRows } = require(path.join(ROOT, 'src', 'providers', 'antigravity_provider.js'));
 const { SystemIdleProvider } = require(path.join(ROOT, 'src', 'providers', 'system_idle_provider.js'));
 const { MediaAudioProvider } = require(path.join(ROOT, 'src', 'providers', 'media_audio_provider.js'));
 const { FileDropProvider, classifyFileKind, resolveDynamicSlot5, formatBytes } = require(path.join(ROOT, 'src', 'providers', 'file_drop_provider.js'));
@@ -583,6 +583,7 @@ async function run() {
   assert.ok(caps.features.includes('input.modifier_alt'), 'win_bridge exposes global Alt modifier for ghost pass-through');
   const st = await wb.call('poll_state');
   assert.strictEqual(typeof st.antigravity.composerVisible, 'boolean', 'win_bridge returns antigravity.composerVisible');
+  assert.strictEqual(typeof st.altDown, 'boolean', 'win_bridge returns altDown for modifier self-healing');
   const trackedRes = await wb.setTrackedHwnd('0');
   assert.strictEqual(trackedRes, '0', 'set_tracked_hwnd RPC responds cleanly');
   const dzOk = await wb.setDropZone({ active: true, left: 100, top: 100, right: 360, bottom: 360, coreLeft: 180, coreTop: 180, coreRight: 260, coreBottom: 260 });
@@ -806,6 +807,112 @@ async function run() {
       const breakSig = timerSignals.find((s) => s.type === 'break_reminder' && s.payload?.fromAntigravity === true);
       assert.ok(breakSig, 'Triggers desktop coffee stretch reminder the moment Antigravity focus timer ends');
       idleProv.stop();
+    }
+
+    // 8F. Waiting-for-User Choice (`ask_question`) & Approval (`status=4` / `RequestFeedback` / `RUN_STATE_WAITING_FOR_USER`) Alerts
+    {
+      const askPayload = Buffer.from(
+        'call_123456 ask_question {"questions":[{"question":"选择要部署的环境？","options":["生产","测试"]}]}',
+        'utf8'
+      );
+      const wChoice = detectWaitingStepFromActiveRows([{ idx: 501, step_type: 132, status: 2, step_payload: askPayload }]);
+      assert.strictEqual(wChoice.waiting, true, 'Detects active ask_question tool call as waiting for user choice');
+      assert.strictEqual(wChoice.reason, 'choice');
+      assert.strictEqual(wChoice.title, '等待选择');
+      assert.match(wChoice.preview, /选择要部署的环境/);
+
+      const cmdPayload = Buffer.from('call_999 run_command {"CommandLine":"npm publish"}', 'utf8');
+      const wCmd = detectWaitingStepFromActiveRows([{ idx: 502, step_type: 132, status: 4, step_payload: cmdPayload }]);
+      assert.strictEqual(wCmd.waiting, true, 'Detects status=4 run_command as approval gate');
+      assert.strictEqual(wCmd.reason, 'approval');
+      assert.strictEqual(wCmd.preview, '等待确认运行命令');
+
+      const planPayload = Buffer.from('call_888 write_file {"ArtifactMetadata":{"RequestFeedback":true}}', 'utf8');
+      const wPlan = detectWaitingStepFromActiveRows([{ idx: 503, step_type: 132, status: 2, step_payload: planPayload }]);
+      assert.strictEqual(wPlan.waiting, true, 'Detects RequestFeedback=true as plan confirmation gate');
+      assert.strictEqual(wPlan.title, '等待确认方案');
+
+      const normalRead = Buffer.from('call_777 read_file {"Path":"C:\\\\foo.js"}', 'utf8');
+      const wNormal = detectWaitingStepFromActiveRows([{ idx: 504, step_type: 132, status: 2, step_payload: normalRead }]);
+      assert.strictEqual(wNormal.waiting, false, 'Normal running read_file NEVER triggers false waiting alert');
+
+      // Provider bridge + LS runState alert & deduplication
+      const agBus = new DesktopEventBus();
+      const agEvts = [];
+      agBus.on('provider:signal', (s) => agEvts.push(s));
+      const agProv = new AntigravityProvider({ bus: agBus, conversationDirs: [] });
+
+      agProv.onBridgePayload({
+        waitingReview: true,
+        waitingReason: 'choice',
+        waitingLabel: '等待选择',
+        waitingPreview: '请选择：确认方案',
+        streaming: true,
+        convId: 'conv-choice-1',
+        runStates: [{ id: 'conv-choice-1', runState: 'RUN_STATE_RUNNING' }],
+      });
+      const choiceNotifies = agEvts.filter((e) => e.type === 'notify' && e.payload?.kind === 'approval');
+      assert.strictEqual(choiceNotifies.length, 1, 'Emits choice approval notify once');
+      assert.strictEqual(choiceNotifies[0].payload.badge, 'choice');
+      assert.strictEqual(choiceNotifies[0].payload.preview, '请选择：确认方案');
+
+      // Duplicate payload with same preview must be deduplicated
+      agProv.onBridgePayload({
+        waitingReview: true,
+        waitingReason: 'choice',
+        waitingLabel: '等待选择',
+        waitingPreview: '请选择：确认方案',
+        streaming: true,
+        convId: 'conv-choice-1',
+        runStates: [{ id: 'conv-choice-1', runState: 'RUN_STATE_RUNNING' }],
+      });
+      assert.strictEqual(
+        agEvts.filter((e) => e.type === 'notify' && e.payload?.kind === 'approval').length,
+        1,
+        'Deduplicates identical waitingReview heartbeat'
+      );
+
+      // Background conversation entering RUN_STATE_WAITING_FOR_USER triggers approval notify immediately
+      agProv.onBridgePayload({
+        waitingReview: false,
+        streaming: true,
+        convId: 'conv-choice-1',
+        runStates: [
+          { id: 'conv-choice-1', runState: 'RUN_STATE_RUNNING' },
+          { id: 'conv-bg-2', runState: 'RUN_STATE_RUNNING' },
+        ],
+      });
+      agProv.onBridgePayload({
+        waitingReview: false,
+        streaming: true,
+        convId: 'conv-choice-1',
+        runStates: [
+          { id: 'conv-choice-1', runState: 'RUN_STATE_RUNNING' },
+          { id: 'conv-bg-2', runState: 'RUN_STATE_WAITING_FOR_USER', waitingForUser: true },
+        ],
+      });
+      const bgNotify = agEvts.find((e) => e.type === 'notify' && e.payload?.conversationId === 'conv-bg-2');
+      assert.ok(bgNotify, 'Background conversation RUN_STATE_WAITING_FOR_USER rings approval bell');
+      assert.strictEqual(bgNotify.payload.kind, 'approval');
+
+      // Quota refill isolation: switching model groups or transient pct jumps WITHOUT resetAtMs rollover MUST NOT celebrate!
+      const qBus = new DesktopEventBus();
+      const qEvts = [];
+      qBus.on('provider:signal', (s) => qEvts.push(s));
+      const qProv = new AntigravityProvider({ bus: qBus, conversationDirs: [] });
+      const baseReset = Date.now() + 3600_000;
+      qProv.onBridgePayload({ quota: { group: 'claude', fiveHour: { pct: 45, resetAtMs: baseReset }, weekly: { pct: 80, resetAtMs: baseReset + 86400_000 } } });
+      qProv.onBridgePayload({ quota: { group: 'gemini-pro', fiveHour: { pct: 100, resetAtMs: baseReset + 7200_000 }, weekly: { pct: 100, resetAtMs: baseReset + 86400_000 } } });
+      qProv.onBridgePayload({ quota: { group: 'claude', fiveHour: { pct: 100, resetAtMs: baseReset }, weekly: { pct: 80, resetAtMs: baseReset + 86400_000 } } });
+      qProv.onBridgePayload({ quota: { group: '', fiveHour: { pct: 100, resetAtMs: 0 }, weekly: { pct: 100, resetAtMs: 0 } } });
+      assert.strictEqual(qEvts.filter((e) => e.type === 'celebrate').length, 0, 'Model-group switches & same-window pct bumps NEVER falsely trigger 5h refill celebration');
+
+      // Genuine same-group resetAtMs rollover (+5h) DOES celebrate once with proper title & respects 10m cooldown!
+      qProv.onBridgePayload({ quota: { group: 'claude', fiveHour: { pct: 100, resetAtMs: baseReset + 5 * 3600_000 }, weekly: { pct: 80, resetAtMs: baseReset + 86400_000 } } });
+      qProv.onBridgePayload({ quota: { group: 'claude', fiveHour: { pct: 100, resetAtMs: baseReset + 10 * 3600_000 }, weekly: { pct: 80, resetAtMs: baseReset + 86400_000 } } });
+      const qCels = qEvts.filter((e) => e.type === 'celebrate');
+      assert.strictEqual(qCels.length, 1, 'Genuine resetAtMs rollover triggers exactly one celebration within cooldown');
+      assert.strictEqual(qCels[0].payload.title, '5h 额度已回满！');
     }
   }
 

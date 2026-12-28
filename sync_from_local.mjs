@@ -31,11 +31,11 @@ const catEntries = [
   'README.md',
   join('assets', 'logo.svg'),
   join('assets', 'sprites_v11'),
-  join('assets', 'source_sheets'),
   'scripts',
   join('sidecars', 'cat_daemon', 'sidecar.json'),
   join('sidecars', 'cat_daemon', 'daemon.mjs'),
   join('sidecars', 'cat_daemon', 'native_telemetry.mjs'),
+  join('sidecars', 'cat_daemon', 'antigravity_step_parser.cjs'),
   join('sidecars', 'cat_daemon', 'cat_widget.js'),
 ];
 
@@ -64,12 +64,10 @@ if (existsSync(LOCAL_DESKTOP)) {
     'scripts',
     'test',
     join('native', 'win_bridge.cs'),
-    join('native', 'bin', 'win_bridge.exe'),
     join('assets', 'desktop_sprites_bundle.json'),
     join('assets', 'icon.ico'),
     join('assets', 'tray_icon.png'),
     join('assets', 'drag_icons'),
-    join('assets', 'source_sheets'),
   ];
 
   for (const rel of desktopEntries) {
@@ -124,4 +122,15 @@ if (existsSync(prismCfgSrc)) {
   writeFileSync(join(REPO_PRISM_PRESET, 'config.overrides.json'), JSON.stringify(overrides, null, 2) + '\n', 'utf8');
 }
 
-console.log('已将本机最新 station-cafe、station-cafe-cat、station-cafe-desktop 源码及脱敏预设同步到仓库！');
+// 校验双端共享 SQLite 解析器 antigravity_step_parser.cjs 字节级一致（单一事实来源）
+const catParserPath = join(catDst, 'sidecars', 'cat_daemon', 'antigravity_step_parser.cjs');
+const deskParserPath = join(REPO_DESKTOP, 'src', 'providers', 'antigravity_step_parser.cjs');
+if (existsSync(catParserPath) && existsSync(deskParserPath)) {
+  const a = readFileSync(catParserPath);
+  const b = readFileSync(deskParserPath);
+  if (!a.equals(b)) {
+    throw new Error(`双端共享解析器内容不一致，请检查:\n  - ${catParserPath}\n  - ${deskParserPath}`);
+  }
+}
+
+console.log('已将本机最新 station-cafe、station-cafe-cat、station-cafe-desktop 源码及脱敏预设同步到仓库！（已排除 source_sheets 与预编译 win_bridge.exe）');

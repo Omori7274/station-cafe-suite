@@ -75,22 +75,29 @@ $quickTxt = @"
 深夜车站黑猫站长 · 独立便携版 v$ver
 ========================================
 1. 直接双击 StationCafeCat\StationCafeCat.exe 即可运行（无需安装 Node.js 或其他依赖）。
+   运行过一次后即自动登记路径，后续打开 Antigravity 时可随其自动拉起（托盘内可随时开关）。
 2. 如需创建桌面快捷方式并开机自启，双击「安装快捷方式并开启开机自启.bat」。
 3. 如需取消自启或彻底卸载，双击「卸载快捷方式与开机自启.bat」后删除整个文件夹即可。
 4. 常用交互：
    - 左键拎后颈拖到屏幕任意高度松手：固定在隐形木板层（全功能支持，脚下随行齐平暗木踏板）
    - 左键拎后颈拖到屏幕最左/最右边缘松手：贴边探头微占屏
-   - 右键猫身：展开暗金微轮盘（手拿小鱼干随鼠标左键投喂 / 萤火虫 / 空中木板层 / 贴边探头 / 小夜灯打盹）
-   - 拖入任意文件/文件夹到猫身：中心松手默认叼住，上下左右划出展开十字 4 钮微轮盘（动态槽：图片压缩、文本抄录、文件打包 .zip / 复制 / 剪切 / 安静复制路径）
-   - 悬停在嘴边包裹 0.4 秒：显示文件名与大小；按住可直接向外拖出到任意文件夹/软件；单击可管理多文件口袋
-   - 右键任务栏托盘图标：调节音量、开会静音、将当前软件加入免打扰黑名单、查看诊断状态
+   - 右键猫身：展开 6 槽暗金微轮盘（小鱼干随鼠标左键投喂 / 萤火虫 / 叼当前剪贴板文本或截图 / 原地待命 / 站长报时倒计时 / 小夜灯打盹）+ 底部三段静止朝向条（中键点猫身也可一键翻转朝向）
+   - 按住 Alt 键：光标靠近猫身平滑半透明并穿透鼠标，不遮挡底层按钮与文字
+   - 拖入任意文件/文件夹到猫身：中心松手默认叼住，上下左右划出展开十字 4 钮微轮盘（动态槽：图片压缩、纯文本抄录、文件打包 .zip / 复制 / 剪切 / 安静复制路径）
+   - 悬停在嘴边包裹 0.4 秒：显示文件名与大小；按住可直接向外拖出到任意文件夹/软件；单击可管理多文件口袋或将剪贴板内容写回
+   - 任务与等待提醒：Antigravity 任务完成（金信封）、出现选项（橙色 ?）或需要确认/放行（绯红 !）时均会摇铜铃提醒，点击猫身直接拉回窗口，确认后自动恢复待机
+   - 右键任务栏托盘图标：临时隐身、音量与软件级免打扰黑名单、随 Antigravity 自启开关、运行日志与诊断状态
 "@
 [System.IO.File]::WriteAllText((Join-Path $stageDir '使用说明.txt'), $quickTxt, $utf8NoBom)
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 $sizeMb = [Math]::Round((Get-Item $zipPath).Length / 1MB, 1)
-Write-Host "Built portable package -> $zipPath ($sizeMb MB)"
+$hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipFileName = [System.IO.Path]::GetFileName($zipPath)
+$shaPath = "$zipPath.sha256"
+[System.IO.File]::WriteAllText($shaPath, "$hash  $zipFileName`n", $utf8NoBom)
+Write-Host "Built portable package -> $zipPath ($sizeMb MB, sha256=$hash)"
 
 # Clean up uncompressed staging directory immediately to avoid duplicating ~250 MB per release
 if (Test-Path $stageDir) {
@@ -115,6 +122,8 @@ $allZips = @(
 if ($allZips.Count -gt $KeepVersions) {
   foreach ($oldZip in ($allZips | Select-Object -Skip $KeepVersions)) {
     Remove-Item -Force $oldZip.FullName
+    $oldSha = "$($oldZip.FullName).sha256"
+    if (Test-Path $oldSha) { Remove-Item -Force $oldSha }
     Write-Host "Pruned old release archive -> $($oldZip.Name)"
   }
 }

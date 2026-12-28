@@ -1,14 +1,17 @@
 {
   "name": "station-cafe-desktop",
-  "version": "3.3.5",
+  "version": "3.3.8",
   "description": "深夜车站黑猫站长 · 独立高扩展 Windows 桌面伴侣（Electron + Win32 JSON-RPC Bridge + Event Bus + Plug-in Providers）",
   "main": "src/main/index.js",
   "scripts": {
+    "ensure:bridge": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (-not (Test-Path native/bin/win_bridge.exe)) { & ./scripts/build_bridge.ps1; exit $LASTEXITCODE }\"",
+    "prestart": "npm run ensure:bridge",
     "start": "electron .",
     "build:sprites": "python scripts/build_all_sprites.py",
-    "build:bridge": "powershell -ExecutionPolicy Bypass -File scripts/build_bridge.ps1",
-    "build:exe": "powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1",
-    "pack:portable": "powershell -ExecutionPolicy Bypass -File scripts/pack_portable.ps1",
+    "build:bridge": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_bridge.ps1",
+    "build:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_exe.ps1",
+    "pack:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack_portable.ps1",
+    "pretest": "npm run ensure:bridge",
     "test": "node test/run_all.mjs"
   },
   "devDependencies": {
