@@ -46,8 +46,11 @@ jobs:
         id: pack
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/pack_portable.ps1 -KeepVersions 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location desktop
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack_portable.ps1 -KeepVersions 1
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { exit $code }
           $pkg = Get-Content 'desktop/package.json' -Raw -Encoding UTF8 | ConvertFrom-Json
           $ver = $pkg.version
           $zipPath = "desktop/release/StationCafeCat-Portable-v$ver-win64.zip"
